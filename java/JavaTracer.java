@@ -21,8 +21,7 @@ public class JavaTracer {
 
     static int maxSteps;
     static final List<String> steps = new ArrayList<>();
-    static final ByteArrayOutputStream outBytes = new ByteArrayOutputStream();
-    static InputStream procOut;
+    static final StringBuffer stdout = new StringBuffer();
     static final Set<String> userClasses = new HashSet<>();
     static final Map<Long, Integer> ids = new HashMap<>();
     static String errorMsg = null;
@@ -46,17 +45,19 @@ public class JavaTracer {
         LaunchingConnector lc = Bootstrap.virtualMachineManager().defaultConnector();
         Map<String, Connector.Argument> ca = lc.defaultArguments();
         ca.get("main").setValue("JTLauncher " + mainClass);
-        ca.get("options").setValue("-cp " + classDir + File.pathSeparator + launcherDir + " -Dfile.encoding=UTF-8 -Xmx256m -Xss8m");
+        ca.get("options").setValue("-cp \"" + classDir + File.pathSeparator + launcherDir + "\" -Dfile.encoding=UTF-8 -Xmx256m -Xss8m");
         vm = lc.launch(ca);
         Process proc = vm.process();
-        procOut = proc.getInputStream();
-        try (OutputStream os = proc.getOutputStream()) {
-            os.write(Files.readAllBytes(Paths.get(stdinFile)));
-        } catch (IOException ignored) { }
+        startWorker("stdin", () -> {
+            try (OutputStream os = proc.getOutputStream()) {
+                Files.copy(Paths.get(stdinFile), os);
+            } catch (IOException ignored) { }
+        });
+        Thread output = startWorker("stdout", () -> drainOut(proc.getInputStream()));
         InputStream err = proc.getErrorStream();
-        Thread drain = new Thread(() -> { try { err.transferTo(OutputStream.nullOutputStream()); } catch (IOException ignored) { } });
-        drain.setDaemon(true);
-        drain.start();
+        startWorker("stderr", () -> {
+            try { err.transferTo(OutputStream.nullOutputStream()); } catch (IOException ignored) { }
+        });
 
         EventRequestManager erm = vm.eventRequestManager();
         ClassPrepareRequest cpr = erm.createClassPrepareRequest();
@@ -91,7 +92,9 @@ public class JavaTracer {
                         if (rt.name().equals("JTLauncher")) {
                             for (Method m : rt.methodsByName("uncaught")) erm.createBreakpointRequest(m.location()).enable();
                         } else {
-                            for (Method m : rt.methodsByName("main")) if (m.isStatic() && m.location() != null) erm.createBreakpointRequest(m.location()).enable();
+                            for (Method m : rt.methodsByName("main", "([Ljava/lang/String;)V")) {
+                                if (m.isStatic() && m.location() != null) erm.createBreakpointRequest(m.location()).enable();
+                            }
                         }
                     } else if (ev instanceof BreakpointEvent) {
                         BreakpointEvent be = (BreakpointEvent) ev;
@@ -160,13 +163,17 @@ public class JavaTracer {
         try {
             if (!proc.waitFor(3, java.util.concurrent.TimeUnit.SECONDS)) { proc.destroyForcibly(); proc.waitFor(3, java.util.concurrent.TimeUnit.SECONDS); }
         } catch (Exception ignored) { }
-        drainOut();
+        output.join(3000);
+        if (output.isAlive() && errorMsg == null) {
+            errorMsg = "표준 출력을 모두 읽지 못했어요.";
+            errorLine = lastLine;
+        }
 
         StringBuilder sb = new StringBuilder();
         sb.append("{\"ok\":").append(errorMsg == null).append(",\"error\":");
         if (errorMsg == null) sb.append("null");
         else sb.append("{\"msg\":").append(js(errorMsg)).append(",\"line\":").append(errorLine).append("}");
-        sb.append(",\"steps\":[").append(String.join(",", steps)).append("],\"out\":").append(js(outText()));
+        sb.append(",\"steps\":[").append(String.join(",", steps)).append("],\"out\":").append(js(stdout.toString()));
         if (truncated) sb.append(",\"truncated\":{\"recorded\":").append(maxSteps).append(",\"executed\":-1}");
         sb.append("}");
         PrintStream ps = new PrintStream(new FileOutputStream(FileDescriptor.out), true, "UTF-8");
@@ -176,17 +183,31 @@ public class JavaTracer {
     }
 
     /* ---------------- 출력 ---------------- */
-    static void drainOut() {
-        try {
-            byte[] buf = new byte[8192];
-            while (procOut.available() > 0) {
-                int n = procOut.read(buf);
-                if (n <= 0) break;
-                outBytes.write(buf, 0, n);
+    static Thread startWorker(String name, Runnable task) {
+        Thread worker = new Thread(task, name);
+        worker.setDaemon(true);
+        worker.start();
+        return worker;
+    }
+
+    static void drainOut(InputStream stream) {
+        boolean pendingCR = false;
+        try (Reader reader = new InputStreamReader(stream, StandardCharsets.UTF_8)) {
+            char[] buf = new char[8192];
+            int n;
+            while ((n = reader.read(buf)) != -1) {
+                StringBuilder chunk = new StringBuilder(n);
+                for (int i = 0; i < n; i++) {
+                    char c = buf[i];
+                    if (pendingCR && c != '\n') chunk.append('\r');
+                    pendingCR = c == '\r';
+                    if (!pendingCR) chunk.append(c);
+                }
+                stdout.append(chunk);
             }
         } catch (IOException ignored) { }
+        if (pendingCR) stdout.append('\r');
     }
-    static String outText() { return new String(outBytes.toByteArray(), StandardCharsets.UTF_8).replace("\r\n", "\n"); }
 
     /* ---------------- 한 단계 기록 ---------------- */
     static boolean isUser(String cn) { return userClasses.contains(cn); }
@@ -198,7 +219,7 @@ public class JavaTracer {
     }
 
     static void snap(ThreadReference th, Location loc, String event, Value ret) throws Exception {
-        drainOut();
+        int outputOffset = stdout.length();
         lastLine = loc.lineNumber();
         Map<Integer, String> heap = new LinkedHashMap<>();
         StringBuilder sb = new StringBuilder();
@@ -244,7 +265,7 @@ public class JavaTracer {
         List<String> hs = new ArrayList<>();
         for (Map.Entry<Integer, String> e : heap.entrySet()) hs.add("[" + e.getKey() + "," + e.getValue() + "]");
         sb.append(String.join(",", hs)).append("]");
-        sb.append(",\"out\":").append(outText().length()).append("}");
+        sb.append(",\"out\":").append(outputOffset).append("}");
         steps.add(sb.toString());
     }
 

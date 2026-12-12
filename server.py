@@ -20,7 +20,9 @@ JAVA_SRC = os.path.join(ROOT, 'java')
 JAVA_BUILD = os.path.join(ROOT, 'java', 'build')
 PORT = int(os.environ.get('PORT', '8765'))
 MAX_STEPS = 1000
+MAX_REQUEST_BYTES = 1024 * 1024
 _build_lock = threading.Lock()
+_java_slot = threading.Lock()
 
 
 def find_tool(name):
@@ -68,15 +70,58 @@ def kill_tree(p):
         pass
 
 
+_JAVA_LITERAL = re.compile(r'//[^\r\n]*|/\*.*?\*/|""".*?(?<!\\)"""|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\])*\'', re.S)
+_JAVA_NAME = r'[\w$]+'
+_JAVA_DECLARATION = re.compile(
+    rf'(?<![\w$.])(?P<type>class|enum|record|interface)\s+(?P<name>{_JAVA_NAME})'
+    rf'|(?<![\w$])void\s+main\s*\(\s*(?:final\s+)?(?:java\s*\.\s*lang\s*\.\s*)?String\s*'
+    rf'(?:\[\s*\]\s*{_JAVA_NAME}|\.\.\.\s*{_JAVA_NAME}|{_JAVA_NAME}\s*\[\s*\])\s*\)'
+    r'|[{};()]'
+)
+
+
+def java_entry_point(code):
+    source = _JAVA_LITERAL.sub(lambda m: ' ' * len(m.group()), code)
+    scopes = []
+    pending_type = None
+    parentheses = 0
+    declaration_start = 0
+    main_class = public_type = None
+    for token in _JAVA_DECLARATION.finditer(source):
+        value = token.group()
+        if value == '(':
+            parentheses += 1
+        elif value == ')':
+            parentheses -= 1
+        elif parentheses:
+            continue
+        elif token.group('type') and (not scopes or scopes[-1]):
+            name = token.group('name')
+            if scopes:
+                name = scopes[-1] + '$' + name
+            elif re.search(r'\bpublic\b', source[declaration_start:token.start()]):
+                public_type = name
+            pending_type = name
+        elif value == '{':
+            scopes.append(pending_type)
+            pending_type = None
+            declaration_start = token.end()
+        elif value == '}':
+            if scopes:
+                scopes.pop()
+            declaration_start = token.end()
+        elif value == ';':
+            pending_type = None
+            declaration_start = token.end()
+        elif not main_class and scopes and scopes[-1]:
+            modifiers = source[declaration_start:token.start()]
+            if re.search(r'(?<![\w$])static(?![\w$])', modifiers):
+                main_class = scopes[-1]
+    return main_class, public_type
+
+
 def find_main_class(code):
-    mains = [m.start() for m in re.finditer(r'\bstatic\s+(?:final\s+)?(?:public\s+)?void\s+main\s*\(', code)]
-    if not mains:
-        return None
-    best = None
-    for c in re.finditer(r'\b(?:class|enum|record|interface)\s+([A-Za-z_]\w*)', code):
-        if c.start() < mains[0]:
-            best = c.group(1)
-    return best
+    return java_entry_point(code)[0]
 
 
 def trace_java(code, stdin):
@@ -90,11 +135,10 @@ def trace_java(code, stdin):
 
     # package 선언은 지운다 (줄 수는 유지)
     code = re.sub(r'^(\s*)package\s+[\w.]+\s*;', lambda m: m.group(1), code, flags=re.M)
-    main_cls = find_main_class(code)
+    main_cls, public_type = java_entry_point(code)
     if not main_cls:
         return {'ok': False, 'syntax': True, 'error': {'line': 1, 'msg': 'public static void main(String[] args) 메서드가 있는 클래스가 필요해요.'}, 'steps': [], 'out': ''}
-    pub = re.search(r'\bpublic\s+(?:final\s+|abstract\s+)*(?:class|enum|record|interface)\s+([A-Za-z_]\w*)', code)
-    file_name = (pub.group(1) if pub else main_cls) + '.java'
+    file_name = (public_type or 'TraceSource') + '.java'
 
     work = tempfile.mkdtemp(prefix='cv_java_')
     try:
@@ -127,7 +171,10 @@ def trace_java(code, stdin):
             return {'ok': False, 'fatal': '실행 시간이 너무 오래 걸려서(60초) 멈췄어요.'}
         out, err = ob.decode('utf-8', 'replace'), eb.decode('utf-8', 'replace')
         try:
-            return json.loads(out)
+            result = json.loads(out)
+            if result['ok'] and not result['steps']:
+                return {'ok': False, 'fatal': f'{main_cls}.main(String[]) 실행을 추적하지 못했어요.'}
+            return result
         except json.JSONDecodeError:
             return {'ok': False, 'fatal': '추적기 실행 실패:\n' + (err or out)[:1500]}
     finally:
@@ -161,12 +208,51 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_POST(self):
         if self.path != '/api/java':
             return self._json({'ok': False, 'fatal': 'not found'}, 404)
-        n = int(self.headers.get('Content-Length', '0'))
+        self.close_connection = True
+        port = self.server.server_port
+        hosts = {f'localhost:{port}', f'127.0.0.1:{port}'}
+        if port == 80:
+            hosts.update({'localhost', '127.0.0.1'})
+        host = self.headers.get_all('Host', [])
+        origin = self.headers.get_all('Origin', [])
+        if (len(host) != 1 or host[0].lower() not in hosts or
+                (origin and (len(origin) != 1 or origin[0].lower() != 'http://' + host[0].lower()))):
+            return self._json({'ok': False, 'fatal': '허용되지 않은 Host 또는 Origin이에요.'}, 403)
+        content_types = self.headers.get_all('Content-Type', [])
+        if len(content_types) != 1 or self.headers.get_content_type() != 'application/json':
+            return self._json({'ok': False, 'fatal': 'Content-Type은 application/json이어야 해요.'}, 415)
+        lengths = self.headers.get_all('Content-Length', [])
+        if (self.headers.get_all('Transfer-Encoding') or len(lengths) != 1 or
+                not re.fullmatch(r'[0-9]+', lengths[0])):
+            return self._json({'ok': False, 'fatal': '유효한 Content-Length가 필요해요.'}, 400)
+        length = lengths[0].lstrip('0')
+        if len(length) > len(str(MAX_REQUEST_BYTES)) or int(length or '0') > MAX_REQUEST_BYTES:
+            return self._json({'ok': False, 'fatal': '요청 크기는 1 MiB 이하여야 해요.'}, 413)
+        n = int(length or '0')
+        self.connection.settimeout(5)
         try:
-            req = json.loads(self.rfile.read(n).decode('utf-8'))
-        except Exception:  # noqa: BLE001
+            body = self.rfile.read(n)
+            if len(body) != n:
+                raise ValueError('Incomplete request body')
+            req = json.loads(body.decode('utf-8'))
+            if not isinstance(req, dict):
+                raise ValueError('Expected a JSON object')
+            code, stdin = req.get('code', ''), req.get('stdin', '')
+            if not isinstance(code, str) or not isinstance(stdin, str):
+                raise ValueError('Expected strings for code and stdin')
+            code.encode('utf-8')
+            stdin.encode('utf-8')
+        except TimeoutError:
+            return self._json({'ok': False, 'fatal': '요청 본문 읽기 시간이 초과됐어요.'}, 408)
+        except (ValueError, RecursionError):
             return self._json({'ok': False, 'fatal': '잘못된 요청'}, 400)
-        self._json(trace_java(req.get('code', ''), req.get('stdin', '')))
+        if not _java_slot.acquire(blocking=False):
+            return self._json({'ok': False, 'fatal': '이미 Java 코드가 실행 중이에요.'}, 429)
+        try:
+            result = trace_java(code, stdin)
+        finally:
+            _java_slot.release()
+        self._json(result)
 
 
 if __name__ == '__main__':
