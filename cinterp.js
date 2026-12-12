@@ -37,6 +37,11 @@ function cinterpFactory() {
   const isCharT = t => t.k === 'int' && t.size === 1 && !t.isBool;
   const hex = v => '0x' + (v >>> 0).toString(16);
   const roundUp = (x, a) => Math.ceil(x / a) * a;
+  // 8바이트 정수(long, long long, unsigned long …)는 값을 BigInt 로 들고 다닌다 (2^53 을 넘어도 정확하게).
+  // 나머지 정수·실수·포인터는 Number. N() 은 인덱스·크기처럼 Number 가 필요한 곳에서 쓴다.
+  const N = v => (typeof v === 'bigint' ? Number(v) : v);
+  const toBig = v => (typeof v === 'bigint' ? v : Number.isFinite(+v) ? BigInt(Math.trunc(+v)) : 0n);
+  const addStep = (v, step) => (typeof v === 'bigint' ? v + BigInt(step) : v + step);   // ++ / -- (long 이면 BigInt 끼리)
 
   function typeName(t) {
     switch (t.k) {
@@ -97,14 +102,15 @@ function cinterpFactory() {
         const m = /^(0[xX][0-9a-fA-F]+|(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)([uUlLfF]*)/.exec(src.slice(i, i + 80));
         const txt = m[1], suf = m[2].toLowerCase();
         let v, isFloat = false;
-        if (/^0[xX]/.test(txt)) v = parseInt(txt, 16);
+        if (/^0[xX]/.test(txt)) v = BigInt(txt);
         else if (/[.eE]/.test(txt)) { v = parseFloat(txt); isFloat = true; }
-        else if (txt.length > 1 && txt[0] === '0') v = parseInt(txt, 8);
-        else v = parseInt(txt, 10);
-        if (suf.includes('f') && !/^0[xX]/.test(txt)) isFloat = true;
+        else if (txt.length > 1 && txt[0] === '0') v = BigInt('0o' + (/^[0-7]*/.exec(txt.slice(1))[0] || '0'));
+        else v = BigInt(txt);
+        if (suf.includes('f') && !/^0[xX]/.test(txt)) { isFloat = true; v = N(v); }
         const type = isFloat ? (suf.includes('f') ? T.float : T.double)
           : suf.includes('l') ? (suf.includes('u') ? T.ulong : T.long)
-            : suf.includes('u') ? T.uint : (v > 2147483647 ? T.long : T.int);
+            : suf.includes('u') ? T.uint : (v > 2147483647n ? (v > 9223372036854775807n ? T.ulong : T.long) : T.int);
+        if (!isFloat && type.size !== 8) v = N(v);      // 4바이트 이하 정수는 Number, 8바이트는 BigInt 그대로
         toks.push({ t: 'num', v, type, line });
         i += m[0].length; continue;
       }
@@ -137,7 +143,9 @@ function cinterpFactory() {
   /* ---------------- 전처리기 (#define 만) ---------------- */
   const BUILTIN_MACROS = {
     NULL: '0', true: '1', false: '0', EOF: '(-1)', RAND_MAX: '32767', INT_MAX: '2147483647', INT_MIN: '(-2147483647-1)',
-    CHAR_MAX: '127', CHAR_MIN: '(-128)', stdin: '0', stdout: '1', stderr: '2', EXIT_SUCCESS: '0', EXIT_FAILURE: '1',
+    CHAR_MAX: '127', CHAR_MIN: '(-128)', UINT_MAX: '4294967295U',
+    LONG_MAX: '9223372036854775807L', LONG_MIN: '(-9223372036854775807L-1)', LLONG_MAX: '9223372036854775807LL',
+    LLONG_MIN: '(-9223372036854775807LL-1)', ULLONG_MAX: '18446744073709551615ULL', stdin: '0', stdout: '1', stderr: '2', EXIT_SUCCESS: '0', EXIT_FAILURE: '1',
   };
   function preprocess(src) {
     const macros = new Map();
@@ -231,7 +239,7 @@ function cinterpFactory() {
     constEval(e) {
       const ev = x => {
         switch (x.k) {
-          case 'num': return x.v;
+          case 'num': return N(x.v);
           case 'un': { const v = ev(x.e); if (v === null) return null; return x.op === '-' ? -v : x.op === '+' ? v : x.op === '~' ? ~v : x.op === '!' ? +!v : null; }
           case 'bin': {
             const a = ev(x.l), b = ev(x.r); if (a === null || b === null) return null;
@@ -623,18 +631,51 @@ function cinterpFactory() {
   const SNAP_BUDGET = 3000;      // 한 단계 그림에 담을 값 최대 개수
   const CMP = new Set(['<', '>', '<=', '>=', '==', '!=']);
   const cmp = (op, a, b) => op === '<' ? a < b : op === '>' ? a > b : op === '<=' ? a <= b : op === '>=' ? a >= b : op === '==' ? a === b : a !== b;
+  const SEG_MIN = 0x10000;       // 메모리 구역은 64KB 부터 시작해서 필요한 만큼 두 배씩 늘린다
+  const isWsByte = b => b === 32 || (b >= 9 && b <= 13);
+
+  /**
+   * 메모리 구역 하나 (전역 / 문자열 상수 / 스택 / 힙). 주소 체계는 예전과 같고(0x1000…),
+   * 실제 바이트 배열은 쓰는 만큼만 잡는다. list = 이 구역의 할당 블록(주소 오름차순).
+   */
+  class Seg {
+    constructor(base, limit) {
+      this.base = base; this.limit = limit;
+      this.cap = 0;
+      this.u8 = new Uint8Array(0); this.dv = new DataView(this.u8.buffer); this.init = new Uint8Array(0);
+      this.list = [];
+    }
+    ensure(end) {
+      const need = end - this.base;
+      if (need <= this.cap) return;
+      let cap = Math.max(SEG_MIN, this.cap * 2);
+      while (cap < need) cap *= 2;
+      cap = Math.min(cap, this.limit - this.base);
+      const u8 = new Uint8Array(cap), init = new Uint8Array(cap);
+      u8.set(this.u8); init.set(this.init);
+      this.u8 = u8; this.init = init; this.dv = new DataView(u8.buffer); this.cap = cap;
+    }
+    /** list 에서 시작 주소가 addr 이하인 마지막 블록 (없으면 null) */
+    blockAt(addr) {
+      const L = this.list;
+      let lo = 0, hi = L.length - 1, best = -1;
+      while (lo <= hi) { const mid = (lo + hi) >> 1; if (L[mid].addr <= addr) { best = mid; lo = mid + 1; } else hi = mid - 1; }
+      return best < 0 ? null : L[best];
+    }
+  }
 
   class Machine {
     constructor(prog, stdin, maxSteps) {
       this.prog = prog;
       this.stdin = stdin || '';
+      this.inB = Uint8Array.from(utf8(this.stdin));   // stdin 은 바이트 단위로 읽는다 (getchar 가 한글도 1바이트씩)
       this.inPos = 0;
       this.maxSteps = maxSteps;
-      this.buf = new ArrayBuffer(MEM_SIZE);
-      this.dv = new DataView(this.buf);
-      this.u8 = new Uint8Array(this.buf);
-      this.initMap = new Uint8Array(MEM_SIZE);
-      this.allocs = [];
+      this.sg = new Seg(GLOBAL_BASE, RODATA_BASE);
+      this.sr = new Seg(RODATA_BASE, STACK_BASE);
+      this.ss = new Seg(STACK_BASE, STACK_END);
+      this.sh = new Seg(HEAP_BASE, MEM_SIZE);
+      this.liveHeap = new Map();   // 살아 있는 malloc 블록 (주소 → 블록). free 하면 여기서 빠진다
       this.gp = GLOBAL_BASE; this.rp = RODATA_BASE; this.sp = STACK_BASE; this.hp = HEAP_BASE;
       this.globals = new Map();
       this.frames = [];
@@ -678,38 +719,44 @@ function cinterpFactory() {
         if (this.sp > STACK_END) throw new CError('스택 오버플로! 재귀가 너무 깊거나 지역 배열이 너무 커요', this.curLine);
       }
       const a = { addr, size, kind, alive: true, ...extra };
-      this.allocs.push(a);
+      const s = this.segFor(kind);
+      s.ensure(addr + size);
+      s.list.push(a);              // 구역마다 주소가 늘어나는 순서로 할당되므로 list 는 항상 정렬 상태
+      if (kind === 'heap') this.liveHeap.set(addr, a);
       return a;
     }
+    segFor(kind) { return kind === 'global' ? this.sg : kind === 'rodata' ? this.sr : kind === 'heap' ? this.sh : this.ss; }
+    segOf(addr) { return addr < RODATA_BASE ? this.sg : addr < STACK_BASE ? this.sr : addr < STACK_END ? this.ss : this.sh; }
+    /** [addr, addr+size) 를 통째로 담는 살아 있는 블록 — 구역 안에서 이진 탐색 (예전: 전체 목록 선형 탐색) */
     findAlloc(addr, size) {
       const la = this.lastAlloc;
       if (la && la.alive && addr >= la.addr && addr + size <= la.addr + la.size) return la;
-      for (let i = this.allocs.length - 1; i >= 0; i--) {
-        const a = this.allocs[i];
-        if (a.alive && addr >= a.addr && addr + size <= a.addr + a.size) { this.lastAlloc = a; return a; }
-      }
+      if (addr < GLOBAL_BASE || addr >= MEM_SIZE) return null;
+      const a = this.segOf(addr).blockAt(addr);
+      if (a && a.alive && addr + size <= a.addr + a.size) { this.lastAlloc = a; return a; }
       return null;
     }
     check(addr, size, write) {
       if (addr === 0) throw new CError('NULL 포인터에 접근했어요 (Segmentation fault)', this.curLine);
       const a = this.findAlloc(addr, size);
       if (!a) {
-        const dead = this.allocs.find(x => !x.alive && x.kind === 'heap' && addr >= x.addr && addr < x.addr + x.size);
+        const h = addr >= HEAP_BASE && addr < MEM_SIZE ? this.sh.blockAt(addr) : null;
+        const dead = h && !h.alive && addr < h.addr + h.size;
         throw new CError(dead ? 'free()로 이미 해제한 메모리에 접근했어요' : `잘못된 메모리 접근이에요 (주소 ${hex(addr)}) — 배열 범위를 벗어났거나 잘못된 포인터예요`, this.curLine);
       }
       if (write && a.kind === 'rodata') throw new CError('문자열 상수(리터럴)는 수정할 수 없어요 — char *가 아니라 char 배열로 선언해야 해요', this.curLine);
       return a;
     }
     rawLoad(addr, t) {
-      const dv = this.dv;
-      if (t.k === 'ptr') return dv.getUint32(addr, true);
-      if (t.k === 'float') return t.size === 4 ? dv.getFloat32(addr, true) : dv.getFloat64(addr, true);
-      if (t.isBool) return dv.getUint8(addr) ? 1 : 0;
+      const s = this.segOf(addr), dv = s.dv, o = addr - s.base;
+      if (t.k === 'ptr') return dv.getUint32(o, true);
+      if (t.k === 'float') return t.size === 4 ? dv.getFloat32(o, true) : dv.getFloat64(o, true);
+      if (t.isBool) return dv.getUint8(o) ? 1 : 0;
       switch (t.size) {
-        case 1: return t.signed ? dv.getInt8(addr) : dv.getUint8(addr);
-        case 2: return t.signed ? dv.getInt16(addr, true) : dv.getUint16(addr, true);
-        case 4: return t.signed ? dv.getInt32(addr, true) : dv.getUint32(addr, true);
-        default: return Number(t.signed ? dv.getBigInt64(addr, true) : dv.getBigUint64(addr, true));
+        case 1: return t.signed ? dv.getInt8(o) : dv.getUint8(o);
+        case 2: return t.signed ? dv.getInt16(o, true) : dv.getUint16(o, true);
+        case 4: return t.signed ? dv.getInt32(o, true) : dv.getUint32(o, true);
+        default: return t.signed ? dv.getBigInt64(o, true) : dv.getBigUint64(o, true);
       }
     }
     load(addr, t) {
@@ -717,18 +764,19 @@ function cinterpFactory() {
       this.check(addr, t.size, false);
       return this.rawLoad(addr, t);
     }
+    /** 값을 타입에 맞게 자르기. 8바이트 정수는 BigInt(64비트 래핑), 나머지 정수는 Number. 입력은 Number/BigInt 둘 다 됨 */
     norm(t, v) {
-      if (t.k === 'float') return t.size === 4 ? Math.fround(+v) : +v;
-      if (t.k === 'ptr') return Math.trunc(+v) >>> 0;
+      if (t.k === 'float') { const x = typeof v === 'bigint' ? Number(v) : +v; return t.size === 4 ? Math.fround(x) : x; }
+      if (t.k === 'ptr') return typeof v === 'bigint' ? Number(BigInt.asUintN(32, v)) : Math.trunc(+v) >>> 0;
       if (t.k === 'int') {
-        if (t.isBool) return v ? 1 : 0;
-        v = Math.trunc(+v);
-        if (!isFinite(v)) v = 0;
+        if (t.isBool) return (typeof v === 'bigint' ? v !== 0n : v) ? 1 : 0;
+        if (t.size === 8) return t.signed ? BigInt.asIntN(64, toBig(v)) : BigInt.asUintN(64, toBig(v));
+        if (typeof v === 'bigint') v = Number(BigInt.asIntN(32, v));     // 아래 32비트는 정확히 유지
+        else { v = Math.trunc(+v); if (!isFinite(v)) v = 0; }
         switch (t.size) {
           case 1: return t.signed ? (v << 24) >> 24 : v & 0xff;
           case 2: return t.signed ? (v << 16) >> 16 : v & 0xffff;
-          case 4: return t.signed ? v | 0 : v >>> 0;
-          default: return Number(t.signed ? BigInt.asIntN(64, BigInt(v)) : BigInt.asUintN(64, BigInt(v)));
+          default: return t.signed ? v | 0 : v >>> 0;
         }
       }
       return v;
@@ -737,23 +785,44 @@ function cinterpFactory() {
       if (t.k !== 'int' && t.k !== 'float' && t.k !== 'ptr') throw new CError(`${typeName(t)}에는 값을 바로 넣을 수 없어요`, this.curLine);
       this.check(addr, t.size, true);
       v = this.norm(t, v);
-      const dv = this.dv;
-      if (t.k === 'ptr') { dv.setUint32(addr, v, true); dv.setUint32(addr + 4, 0, true); }
-      else if (t.k === 'float') { if (t.size === 4) dv.setFloat32(addr, v, true); else dv.setFloat64(addr, v, true); }
+      const s = this.segOf(addr), dv = s.dv, o = addr - s.base;
+      if (t.k === 'ptr') { dv.setUint32(o, v, true); dv.setUint32(o + 4, 0, true); }
+      else if (t.k === 'float') { if (t.size === 4) dv.setFloat32(o, v, true); else dv.setFloat64(o, v, true); }
       else switch (t.size) {
-        case 1: dv.setUint8(addr, v & 0xff); break;
-        case 2: dv.setUint16(addr, v & 0xffff, true); break;
-        case 4: dv.setUint32(addr, v >>> 0, true); break;
-        default: dv.setBigUint64(addr, BigInt.asUintN(64, BigInt(v)), true);
+        case 1: dv.setUint8(o, v & 0xff); break;
+        case 2: dv.setUint16(o, v & 0xffff, true); break;
+        case 4: dv.setUint32(o, v >>> 0, true); break;
+        default: dv.setBigUint64(o, BigInt.asUintN(64, v), true);
       }
-      this.initMap.fill(1, addr, addr + t.size);
+      s.init.fill(1, o, o + t.size);
     }
-    zero(addr, size) { this.check(addr, size, false); this.u8.fill(0, addr, addr + size); this.initMap.fill(1, addr, addr + size); }
+    zero(addr, size) { this.check(addr, size, false); const s = this.segOf(addr), o = addr - s.base; s.u8.fill(0, o, o + size); s.init.fill(1, o, o + size); }
+    /** memcpy/memmove/구조체 복사: 원본·대상 범위를 한 번씩 검사하고 통째로 복사 (겹쳐도 안전) */
     copyMem(dst, src, n) {
       this.check(src, n, false); this.check(dst, n, true);
-      this.u8.copyWithin(dst, src, src + n); this.initMap.copyWithin(dst, src, src + n);
+      const a = this.segOf(src), b = this.segOf(dst), so = src - a.base, d = dst - b.base;
+      if (a === b) { a.u8.copyWithin(d, so, so + n); a.init.copyWithin(d, so, so + n); }
+      else { b.u8.set(a.u8.subarray(so, so + n), d); b.init.set(a.init.subarray(so, so + n), d); }
     }
-    isInit(addr) { return this.initMap[addr] === 1; }
+    /**
+     * 바이트 쓰기 (memset · strcpy · scanf %s …). 예전처럼 블록 경계를 넘으면 다음 블록으로 이어 쓰고
+     * 잘못된 곳에서 멈추되, 검사는 블록마다 한 번만 하고 블록 안은 한꺼번에 쓴다.
+     * fill: 같은 바이트 n 개 / bytes: 바이트 배열
+     */
+    writeRun(addr, n, fill, bytes) {
+      let i = 0;
+      while (i < n) {
+        const p = addr + i;
+        const a = this.check(p, 1, true);
+        const s = this.segOf(p), o = p - s.base;
+        const k = Math.min(n - i, a.addr + a.size - p);
+        if (bytes) for (let j = 0; j < k; j++) s.u8[o + j] = bytes[i + j] & 0xff;
+        else s.u8.fill(fill & 0xff, o, o + k);
+        s.init.fill(1, o, o + k);
+        i += k;
+      }
+    }
+    isInit(addr) { const s = this.segOf(addr); return s.init[addr - s.base] === 1; }
     sizeOf(t, line) {
       if (t.k === 'struct' && !t.complete) throw new CError(`구조체 ${t.tag} 의 정의를 찾을 수 없어요`, line || this.curLine);
       return t.size || 1;
@@ -763,23 +832,31 @@ function cinterpFactory() {
       if (addr === undefined) {
         const a = this.alloc('rodata', e.bytes.length + 1, 1);
         addr = a.addr;
-        this.u8.set(e.bytes, addr); this.u8[addr + e.bytes.length] = 0;
-        this.initMap.fill(1, addr, addr + e.bytes.length + 1);
+        const s = this.sr, o = addr - s.base;
+        s.u8.set(e.bytes, o); s.u8[o + e.bytes.length] = 0;
+        s.init.fill(1, o, o + e.bytes.length + 1);
         this.strCache.set(e, addr);
       }
       return addr;
     }
+    /** \0 앞까지의 바이트. 블록마다 한 번 검사하고 블록 안은 바로 읽는다 (오류는 예전과 같은 자리에서) */
     cbytes(addr) {
       const out = [];
-      for (let i = 0; ; i++) {
-        if (i > 100000) throw new CError('문자열 끝(\\0)을 찾지 못했어요', this.curLine);
-        const b = this.load(addr + i, T.uchar);
-        if (b === 0) return out;
-        out.push(b);
+      let p = addr;
+      for (;;) {
+        if (out.length > 100000) throw new CError('문자열 끝(\\0)을 찾지 못했어요', this.curLine);
+        const a = this.check(p, 1, false);
+        const s = this.segOf(p), u8 = s.u8, end = a.addr + a.size;
+        for (; p < end; p++) {
+          if (out.length > 100000) throw new CError('문자열 끝(\\0)을 찾지 못했어요', this.curLine);
+          const b = u8[p - s.base];
+          if (b === 0) return out;
+          out.push(b);
+        }
       }
     }
     cstr(addr) { return new TextDecoder().decode(Uint8Array.from(this.cbytes(addr))); }
-    writeBytes(addr, bytes) { bytes.forEach((b, i) => this.store(addr + i, T.uchar, b)); }
+    writeBytes(addr, bytes) { this.writeRun(addr, bytes.length, 0, bytes); }
     write(s) { this.outStr += s; }
     writeByte(b) { this.outStr += this.decoder.decode(Uint8Array.of(b & 255), { stream: true }); }
 
@@ -791,8 +868,11 @@ function cinterpFactory() {
       this.releaseStack(f.spStack.pop());
     }
     releaseStack(sp) {
-      if (this.sp > sp) this.initMap.fill(0, sp, this.sp);
-      this.allocs = this.allocs.filter(a => !((a.kind === 'stack' || a.kind === 'temp') && a.addr >= sp));
+      const s = this.ss;
+      if (this.sp > sp) s.init.fill(0, sp - s.base, this.sp - s.base);
+      // 스택 블록은 주소 순서로 쌓이므로 끝에서부터 걷어내면 된다 (예전: 전체 할당 목록 filter)
+      const L = s.list;
+      while (L.length && L[L.length - 1].addr >= sp) L.pop();
       this.lastAlloc = null;
       this.sp = sp;
     }
@@ -821,7 +901,7 @@ function cinterpFactory() {
         const base = this.resolveType(t.base);
         let len = t.len;
         if (len == null && t.lenExpr) {
-          len = Math.trunc(this.rval(t.lenExpr).v);
+          len = Math.trunc(N(this.rval(t.lenExpr).v));
           if (len <= 0) throw new CError(`배열 크기는 1 이상이어야 해요 (지금 ${len})`, this.curLine);
         }
         return base === t.base && len === t.len ? t : arrT(base, len);
@@ -952,16 +1032,15 @@ function cinterpFactory() {
         frames.push({ name: f.name, fid: f.fid, vars: [...vis.values()].map(v => this.encVar(v, ctx)) });
       }
       const heap = [];
-      for (const a of this.allocs) {
-        if (a.kind !== 'heap' || !a.alive) continue;
+      for (const a of this.liveHeap.values()) {
         const t = a.elemType || T.uchar;
         const cnt = Math.max(1, Math.floor(a.size / (t.size || 1)));
         const vt = cnt === 1 ? t : arrT(t, cnt);
         const label = `malloc 블록 · ${a.size}바이트` + (a.elemType ? ` · ${typeName(t)}${cnt > 1 ? ' × ' + cnt : ''}` : ' · 타입 미정');
         heap.push({ addr: a.addr, label, val: this.encAt(a.addr, vt, ctx) });
       }
-      for (const a of this.allocs) {
-        if (a.kind === 'rodata' && ctx.pointed.some(p => p >= a.addr && p < a.addr + a.size)) {
+      for (const a of this.sr.list) {
+        if (ctx.pointed.some(p => p >= a.addr && p < a.addr + a.size)) {
           heap.push({ addr: a.addr, label: '문자열 상수 (읽기 전용)', ro: true, val: this.encAt(a.addr, arrT(T.char, a.size), ctx) });
         }
       }
@@ -1019,7 +1098,7 @@ function cinterpFactory() {
           const items = s.body.items;
           let start = -1, def = -1;
           for (let i = 0; i < items.length; i++) {
-            if (items[i].k === 'case' && start < 0 && this.rval(items[i].e).v === v.v) start = i;
+            if (items[i].k === 'case' && start < 0 && this.rval(items[i].e).v == v.v) start = i;   // == : long(BigInt) 과 int 상수 비교
             if (items[i].k === 'default') def = i;
           }
           if (start < 0) start = def;
@@ -1056,7 +1135,7 @@ function cinterpFactory() {
     /* --- 식 계산 --- */
     truthy(v) {
       if (v.t.k === 'struct') throw new CError('구조체는 조건식에 쓸 수 없어요', this.curLine);
-      return v.v !== 0;
+      return typeof v.v === 'bigint' ? v.v !== 0n : v.v !== 0;
     }
     promote(t) { return t.k === 'int' && t.size < 4 ? T.int : t; }
     common(a, b) {
@@ -1092,7 +1171,7 @@ function cinterpFactory() {
           let a = this.rval(e.a), i = this.rval(e.i);
           if (a.t.k !== 'ptr' && i.t.k === 'ptr') [a, i] = [i, a];
           if (a.t.k !== 'ptr') throw new CError('배열이나 포인터가 아닌 것에 [ ]를 썼어요', e.line);
-          return { t: a.t.base, addr: a.v + Math.trunc(i.v) * this.sizeOf(a.t.base, e.line) };
+          return { t: a.t.base, addr: a.v + Math.trunc(N(i.v)) * this.sizeOf(a.t.base, e.line) };
         }
         case 'mem': {
           let st, base;
@@ -1131,7 +1210,7 @@ function cinterpFactory() {
           const lv = this.lval(e.e);
           const old = this.toR(lv);
           const step = lv.t.k === 'ptr' ? this.sizeOf(lv.t.base, e.line) : 1;
-          this.store(lv.addr, lv.t, old.v + (e.op === '++' ? step : -step));
+          this.store(lv.addr, lv.t, addStep(old.v, e.op === '++' ? step : -step));
           return old;
         }
         case 'bin': {
@@ -1148,12 +1227,12 @@ function cinterpFactory() {
           if (t.k === 'void') { this.rval(e.e); return { t: T.void, v: 0 }; }
           return this.convert(this.rval(e.e), t, e.line);
         }
-        case 'sizeof_t': return { t: T.ulong, v: this.sizeOf(this.resolveType(e.t), e.line) };
+        case 'sizeof_t': return { t: T.ulong, v: BigInt(this.sizeOf(this.resolveType(e.t), e.line)) };
         case 'sizeof_e': {
           const x = e.e;
-          if (x.k === 'str') return { t: T.ulong, v: x.bytes.length + 1 };
-          if (x.k === 'id' || x.k === 'idx' || x.k === 'mem' || (x.k === 'un' && x.op === '*')) return { t: T.ulong, v: this.lval(x).t.size };
-          return { t: T.ulong, v: this.rval(x).t.size };
+          if (x.k === 'str') return { t: T.ulong, v: BigInt(x.bytes.length + 1) };
+          if (x.k === 'id' || x.k === 'idx' || x.k === 'mem' || (x.k === 'un' && x.op === '*')) return { t: T.ulong, v: BigInt(this.lval(x).t.size) };
+          return { t: T.ulong, v: BigInt(this.rval(x).t.size) };
         }
         case 'init': throw new CError('{ } 초기화는 선언할 때만 쓸 수 있어요', e.line);
       }
@@ -1175,7 +1254,7 @@ function cinterpFactory() {
           const lv = this.lval(e.e);
           const cur = this.toR(lv);
           const step = lv.t.k === 'ptr' ? this.sizeOf(lv.t.base, e.line) : 1;
-          this.store(lv.addr, lv.t, cur.v + (e.op === '++' ? step : -step));
+          this.store(lv.addr, lv.t, addStep(cur.v, e.op === '++' ? step : -step));
           return this.toR(lv);
         }
         case '-': case '+': {
@@ -1189,7 +1268,7 @@ function cinterpFactory() {
           const v = this.rval(e.e);
           if (v.t.k !== 'int') throw new CError('~ 는 정수에만 쓸 수 있어요', e.line);
           const t = this.promote(v.t);
-          return { t, v: this.norm(t, t.size === 8 ? Number(~BigInt(v.v)) : ~v.v) };
+          return { t, v: this.norm(t, t.size === 8 ? ~toBig(v.v) : ~v.v) };
         }
       }
       throw new CError(`알 수 없는 연산자 ${e.op}`, e.line);
@@ -1198,11 +1277,11 @@ function cinterpFactory() {
       if (a.t.k === 'struct' || b.t.k === 'struct') throw new CError('구조체끼리는 바로 연산할 수 없어요', line);
       const ap = a.t.k === 'ptr', bp = b.t.k === 'ptr';
       if (ap || bp) {
-        if (op === '+' && ap && !bp) return { t: a.t, v: a.v + Math.trunc(b.v) * this.sizeOf(a.t.base, line) };
-        if (op === '+' && bp && !ap) return { t: b.t, v: b.v + Math.trunc(a.v) * this.sizeOf(b.t.base, line) };
-        if (op === '-' && ap && !bp) return { t: a.t, v: a.v - Math.trunc(b.v) * this.sizeOf(a.t.base, line) };
-        if (op === '-' && ap && bp) return { t: T.long, v: Math.trunc((a.v - b.v) / this.sizeOf(a.t.base, line)) };
-        if (CMP.has(op)) return { t: T.int, v: cmp(op, a.v, b.v) ? 1 : 0 };
+        if (op === '+' && ap && !bp) return { t: a.t, v: a.v + Math.trunc(N(b.v)) * this.sizeOf(a.t.base, line) };
+        if (op === '+' && bp && !ap) return { t: b.t, v: b.v + Math.trunc(N(a.v)) * this.sizeOf(b.t.base, line) };
+        if (op === '-' && ap && !bp) return { t: a.t, v: a.v - Math.trunc(N(b.v)) * this.sizeOf(a.t.base, line) };
+        if (op === '-' && ap && bp) return { t: T.long, v: BigInt(Math.trunc((a.v - b.v) / this.sizeOf(a.t.base, line))) };
+        if (CMP.has(op)) return { t: T.int, v: cmp(op, N(a.v), N(b.v)) ? 1 : 0 };
         throw new CError(`포인터에는 '${op}' 연산을 쓸 수 없어요`, line);
       }
       const t = this.common(a.t, b.t);
@@ -1216,19 +1295,34 @@ function cinterpFactory() {
         }
         return { t, v: this.norm(t, r) };
       }
-      const big = t.size === 8;
-      const B = BigInt;
+      if (t.size === 8) {
+        // long / long long / unsigned long: x, y 가 BigInt → 정확히 계산하고 norm 에서 64비트로 래핑
+        switch (op) {
+          case '+': r = x + y; break;
+          case '-': r = x - y; break;
+          case '*': r = x * y; break;
+          case '/': if (y === 0n) throw new CError('0으로 나눴어요 (런타임 오류)', line); r = x / y; break;   // BigInt 나눗셈은 C 처럼 0 쪽으로 버림
+          case '%': if (y === 0n) throw new CError('0으로 나머지 연산을 했어요 (런타임 오류)', line); r = x % y; break;
+          case '<<': r = x << (y & 63n); break;
+          case '>>': r = x >> (y & 63n); break;
+          case '&': r = x & y; break;
+          case '|': r = x | y; break;
+          case '^': r = x ^ y; break;
+          default: throw new CError(`알 수 없는 연산자 ${op}`, line);
+        }
+        return { t, v: this.norm(t, r) };
+      }
       switch (op) {
         case '+': r = x + y; break;
         case '-': r = x - y; break;
-        case '*': r = big ? Number(B(x) * B(y)) : (t.signed ? Math.imul(x, y) : Math.imul(x, y) >>> 0); break;
+        case '*': r = t.signed ? Math.imul(x, y) : Math.imul(x, y) >>> 0; break;
         case '/': if (y === 0) throw new CError('0으로 나눴어요 (런타임 오류)', line); r = Math.trunc(x / y); break;
-        case '%': if (y === 0) throw new CError('0으로 나머지 연산을 했어요 (런타임 오류)', line); r = big ? Number(B(x) % B(y)) : x % y; break;
-        case '<<': r = big ? Number(B(x) << B(y)) : x << y; break;
-        case '>>': r = big ? Number(B(x) >> B(y)) : (t.signed ? x >> y : x >>> y); break;
-        case '&': r = big ? Number(B(x) & B(y)) : x & y; break;
-        case '|': r = big ? Number(B(x) | B(y)) : x | y; break;
-        case '^': r = big ? Number(B(x) ^ B(y)) : x ^ y; break;
+        case '%': if (y === 0) throw new CError('0으로 나머지 연산을 했어요 (런타임 오류)', line); r = x % y; break;
+        case '<<': r = x << y; break;
+        case '>>': r = t.signed ? x >> y : x >>> y; break;
+        case '&': r = x & y; break;
+        case '|': r = x | y; break;
+        case '^': r = x ^ y; break;
         default: throw new CError(`알 수 없는 연산자 ${op}`, line);
       }
       return { t, v: this.norm(t, r) };
@@ -1251,11 +1345,12 @@ function cinterpFactory() {
       if (v.t.k === 'struct') throw new CError('구조체를 다른 타입으로 바꿀 수 없어요', line);
       if (v.t.k === 'void') throw new CError('void 함수의 결과는 값으로 쓸 수 없어요', line);
       if (t.k === 'ptr') {
+        const pv = this.norm(t, v.v);
         if (t.base.k !== 'void') {
-          const a = this.allocs.find(x => x.kind === 'heap' && x.alive && x.addr === v.v);
+          const a = this.liveHeap.get(pv);
           if (a && !a.elemType) a.elemType = t.base;
         }
-        return { t, v: this.norm(t, v.v) };
+        return { t, v: pv };
       }
       if (t.k === 'int' || t.k === 'float') return { t, v: this.norm(t, v.v) };
       return { t, v: v.v };
@@ -1275,7 +1370,14 @@ function cinterpFactory() {
         return this.callUser(fn, args, e.line);
       }
       const b = BUILTINS[name];
-      if (b) { this.curLine = e.line; return b(this, e.args.map(a => this.rval(a)), e.line) || { t: T.void, v: 0 }; }
+      if (b) {
+        this.curLine = e.line;
+        // 표준 함수에는 Number 로 넘기고(크기·인덱스 계산용), 8바이트 정수의 원래 값은 bv 로 같이 넘긴다 (printf %lld 등)
+        const args = e.args.map(a => { const x = this.rval(a); return typeof x.v === 'bigint' ? { t: x.t, v: Number(x.v), bv: x.v } : x; });
+        const r = b(this, args, e.line) || { t: T.void, v: 0 };
+        // 8바이트 정수를 돌려주는 함수(strlen, time …)는 값을 BigInt 로 맞춘다
+        return r.t.k === 'int' && r.t.size === 8 && typeof r.v !== 'bigint' ? { t: r.t, v: this.norm(r.t, r.v) } : r;
+      }
       throw new CError(`'${name}' 함수를 찾을 수 없어요 (직접 정의하거나 지원되는 표준 함수만 쓸 수 있어요)`, e.line);
     }
     callUser(fn, args, line) {
@@ -1296,12 +1398,16 @@ function cinterpFactory() {
       }
       this.record(retLine, 'return', this.encValue(ret));
       let saved = null;
-      if (ret && ret.t.k === 'struct') saved = { b: this.u8.slice(ret.addr, ret.addr + ret.t.size), i: this.initMap.slice(ret.addr, ret.addr + ret.t.size) };
+      if (ret && ret.t.k === 'struct') {
+        const s = this.segOf(ret.addr), o = ret.addr - s.base;
+        saved = { b: s.u8.slice(o, o + ret.t.size), i: s.init.slice(o, o + ret.t.size) };
+      }
       this.frames.pop();
       this.releaseStack(f.sp0);
       if (saved) {
         const tmp = this.alloc('temp', ret.t.size, alignOf(ret.t));
-        this.u8.set(saved.b, tmp.addr); this.initMap.set(saved.i, tmp.addr);
+        const s = this.segOf(tmp.addr);
+        s.u8.set(saved.b, tmp.addr - s.base); s.init.set(saved.i, tmp.addr - s.base);
         ret = { t: ret.t, addr: tmp.addr };
       }
       return ret || { t: T.void, v: 0 };
@@ -1315,26 +1421,28 @@ function cinterpFactory() {
       const next = () => { if (ai >= a.length) throw new CError('형식 지정자(%d 등)보다 넘긴 인자가 적어요', line); return a[ai++]; };
       return fmt.replace(/%([-+ 0#]*)(\*|\d+)?(?:\.(\*|\d*))?(hh|h|ll|l|L|z)?([diouxXeEfFgGcspn%])/g, (all, flags, w, p, len, c) => {
         if (c === '%') return '%';
-        if (w === '*') w = next().v;
-        if (p === '*') p = next().v;
+        if (w === '*') w = N(next().v);
+        if (p === '*') p = N(next().v);
         const width = w ? +w : 0;
         const prec = p === undefined ? null : (p === '' ? 0 : +p);
         const arg = next();
-        const uns = (v, bits) => (v < 0 ? BigInt.asUintN(bits, BigInt(Math.trunc(v))) : BigInt(Math.trunc(v)));
+        // 정수 변환은 BigInt 로 (long long 도 정확하게). bv = 8바이트 정수 인자의 원래 값
+        const iv = toBig(arg.bv ?? arg.v);
+        const uns = bits => BigInt.asUintN(bits, iv);
         let s;
         switch (c) {
           case 'd': case 'i': {
-            const v = Math.trunc(arg.v);
-            s = String(Math.abs(v));
+            s = (iv < 0n ? -iv : iv).toString();
             if (prec !== null) s = s.padStart(prec, '0');
-            s = (v < 0 ? '-' : flags.includes('+') ? '+' : flags.includes(' ') ? ' ' : '') + s;
+            s = (iv < 0n ? '-' : flags.includes('+') ? '+' : flags.includes(' ') ? ' ' : '') + s;
             break;
           }
-          case 'u': s = uns(arg.v, len && len.startsWith('l') ? 64 : 32).toString(); break;
+          case 'u': s = (iv < 0n ? uns(len && len.startsWith('l') ? 64 : 32) : iv).toString(); break;
           case 'x': case 'X': case 'o': {
-            s = uns(arg.v, (len && len.startsWith('l')) || arg.t.size === 8 ? 64 : 32).toString(c === 'o' ? 8 : 16);
+            const bits = (len && len.startsWith('l')) || arg.t.size === 8 ? 64 : 32;
+            s = (iv < 0n ? uns(bits) : iv).toString(c === 'o' ? 8 : 16);
             if (c === 'X') s = s.toUpperCase();
-            if (flags.includes('#') && arg.v !== 0) s = (c === 'o' ? '0' : c === 'x' ? '0x' : '0X') + s;
+            if (flags.includes('#') && iv !== 0n) s = (c === 'o' ? '0' : c === 'x' ? '0x' : '0X') + s;
             break;
           }
           case 'c': s = String.fromCharCode(arg.v & 255); break;
@@ -1355,57 +1463,77 @@ function cinterpFactory() {
         return s;
       });
     }
-    skipWs() { while (this.inPos < this.stdin.length && /\s/.test(this.stdin[this.inPos])) this.inPos++; }
+    /* stdin 은 UTF-8 바이트 배열(inB) + 읽은 위치(inPos, 바이트 단위) */
+    skipWs() { const B = this.inB; while (this.inPos < B.length && isWsByte(B[this.inPos])) this.inPos++; }
+    /** 숫자 해석용으로 앞부분만 문자열로 (ASCII 만 의미 있음 — 다른 바이트는 숫자 정규식에 안 맞는 글자가 됨) */
+    peekAscii(max) {
+      const B = this.inB, end = Math.min(B.length, this.inPos + max);
+      let s = '';
+      for (let k = this.inPos; k < end; k++) s += String.fromCharCode(B[k]);
+      return s;
+    }
     scanf(a, line) {
       if (!a[0] || a[0].t.k !== 'ptr') throw new CError('scanf 의 첫 인자는 "형식 문자열"이어야 해요', line);
       const fmt = this.cstr(a[0].v);
       let ai = 1, count = 0;
-      const s = this.stdin;
+      const B = this.inB;
       for (let i = 0; i < fmt.length; i++) {
         const c = fmt[i];
         if (/\s/.test(c)) { this.skipWs(); continue; }
-        if (c !== '%') { if (s[this.inPos] === c) { this.inPos++; continue; } return count; }
+        if (c !== '%') {
+          const cb = utf8(c);
+          if (cb.every((b, k) => B[this.inPos + k] === b)) { this.inPos += cb.length; continue; }
+          return count;
+        }
         let j = i + 1, width = '', len = '';
         while (/\d/.test(fmt[j])) width += fmt[j++];
         while (/[hlL]/.test(fmt[j])) len += fmt[j++];
         const conv = fmt[j];
         i = j;
-        if (conv === '%') { this.skipWs(); if (s[this.inPos] === '%') { this.inPos++; continue; } return count; }
+        if (conv === '%') { this.skipWs(); if (B[this.inPos] === 37) { this.inPos++; continue; } return count; }
         if (conv !== 'c') this.skipWs();
-        if (this.inPos >= s.length) return count === 0 ? -1 : count;
+        if (this.inPos >= B.length) return count === 0 ? -1 : count;
         const p = a[ai++];
         if (!p) throw new CError('scanf 에 넘긴 변수가 형식 지정자보다 적어요', line);
         if (p.t.k !== 'ptr') throw new CError('scanf 에는 변수의 주소(&변수)를 넘겨야 해요 — & 를 빠뜨렸나요?', line);
-        let rest = s.slice(this.inPos);
-        if (width) rest = rest.slice(0, +width);
-        let m;
+        const maxW = width ? +width : Infinity;
+        let used;
         const base = p.t.base.k === 'void' ? T.int : p.t.base;
         if (conv === 'd' || conv === 'i' || conv === 'u') {
-          m = /^[+-]?\d+/.exec(rest); if (!m) return count;
-          this.store(p.v, base.k === 'int' || base.k === 'float' ? base : T.int, parseInt(m[0], 10));
+          const m = /^[+-]?\d+/.exec(this.peekAscii(Math.min(maxW, 400))); if (!m) return count;
+          // BigInt 로 읽어서 넣는다 → long long 도 정확, int 는 예전처럼 아래 32비트로 잘림
+          this.store(p.v, base.k === 'int' || base.k === 'float' ? base : T.int, BigInt(m[0].replace(/^\+/, '')));
+          used = m[0].length;
         } else if (conv === 'x') {
-          m = /^(0[xX])?[0-9a-fA-F]+/.exec(rest); if (!m) return count;
-          this.store(p.v, base, parseInt(m[0], 16));
+          const m = /^(0[xX])?([0-9a-fA-F]+)/.exec(this.peekAscii(Math.min(maxW, 400))); if (!m) return count;
+          this.store(p.v, base, BigInt('0x' + m[2]));
+          used = m[0].length;
         } else if ('feg'.includes(conv)) {
-          m = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/.exec(rest); if (!m) return count;
+          const m = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/.exec(this.peekAscii(Math.min(maxW, 400))); if (!m) return count;
           this.store(p.v, base.k === 'float' ? base : (len === 'l' ? T.double : T.float), parseFloat(m[0]));
+          used = m[0].length;
         } else if (conv === 's') {
-          m = /^\S+/.exec(rest); if (!m) return count;
-          this.writeBytes(p.v, [...utf8(m[0]), 0]);
+          let k = this.inPos;
+          while (k < B.length && k - this.inPos < maxW && !isWsByte(B[k])) k++;
+          if (k === this.inPos) return count;
+          this.writeBytes(p.v, [...B.subarray(this.inPos, k), 0]);
+          used = k - this.inPos;
         } else if (conv === 'c') {
-          m = [rest[0]];
-          this.store(p.v, T.uchar, rest.charCodeAt(0));
+          this.store(p.v, T.uchar, B[this.inPos]);     // 1바이트 (한글이면 UTF-8 첫 바이트)
+          used = 1;
         } else throw new CError(`scanf 의 %${conv} 는 지원하지 않아요`, line);
-        this.inPos += m[0].length;
+        this.inPos += used;
         count++;
       }
       return count;
     }
+    /** 다음 줄(줄바꿈 포함)의 바이트, 더 없으면 null */
     readLine() {
-      if (this.inPos >= this.stdin.length) return null;
-      const nl = this.stdin.indexOf('\n', this.inPos);
-      const end = nl < 0 ? this.stdin.length : nl + 1;
-      const line = this.stdin.slice(this.inPos, end);
+      const B = this.inB;
+      if (this.inPos >= B.length) return null;
+      const nl = B.indexOf(10, this.inPos);
+      const end = nl < 0 ? B.length : nl + 1;
+      const line = B.subarray(this.inPos, end);
       this.inPos = end;
       return line;
     }
@@ -1455,6 +1583,7 @@ function cinterpFactory() {
   const I = v => ({ t: T.int, v });
   const D = v => ({ t: T.double, v });
   const PC = v => ({ t: ptrT(T.char), v });
+  const cAtoll = s => { const m = /^\s*([+-]?\d+)/.exec(s); return m ? BigInt.asIntN(64, BigInt(m[1].replace(/^\+/, ''))) : 0n; };
   const cmpBytes = (x, y, n = Infinity) => {
     for (let i = 0; i < n; i++) {
       const a = i < x.length ? x[i] : 0, b = i < y.length ? y[i] : 0;
@@ -1475,11 +1604,14 @@ function cinterpFactory() {
       m.curLine = line;
       return r.v;
     };
+    const s = m.segOf(base);   // 위에서 범위를 검사했으므로 한 구역 안
     const swap = (i, j) => {
-      const x = base + i * size, y = base + j * size;
-      const tb = m.u8.slice(x, x + size), ti = m.initMap.slice(x, x + size);
-      m.u8.copyWithin(x, y, y + size); m.initMap.copyWithin(x, y, y + size);
-      m.u8.set(tb, y); m.initMap.set(ti, y);
+      // 비교 함수 호출 중에 구역이 커지면 배열이 바뀌므로 매번 새로 가져온다
+      const u8 = s.u8, im = s.init;
+      const x = base + i * size - s.base, y = base + j * size - s.base;
+      const tb = u8.slice(x, x + size), ti = im.slice(x, x + size);
+      u8.copyWithin(x, y, y + size); im.copyWithin(x, y, y + size);
+      u8.set(tb, y); im.set(ti, y);
     };
     const sift = (i, end) => {
       for (;;) {
@@ -1499,7 +1631,7 @@ function cinterpFactory() {
     let lo = 0, hi = n - 1;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
-      const r = m.callPtr(cmpFn.v, [{ t: vp, v: key }, { t: vp, v: base + mid * size }], line).v;
+      const r = N(m.callPtr(cmpFn.v, [{ t: vp, v: key }, { t: vp, v: base + mid * size }], line).v);
       m.curLine = line;
       if (r === 0) return { t: vp, v: base + mid * size };
       if (r < 0) hi = mid - 1; else lo = mid + 1;
@@ -1516,10 +1648,15 @@ function cinterpFactory() {
     puts: (m, a) => { m.write(m.cstr(a[0].v) + '\n'); return I(0); },
     putchar: (m, a) => { m.writeByte(a[0].v); return I(a[0].v & 255); },
     fputs: (m, a) => { m.write(m.cstr(a[0].v)); return I(0); },
-    getchar: m => I(m.inPos < m.stdin.length ? m.stdin.charCodeAt(m.inPos++) : -1),
+    getchar: m => I(m.inPos < m.inB.length ? m.inB[m.inPos++] : -1),
     scanf: (m, a, l) => I(m.scanf(a, l)),
-    gets: (m, a) => { const s = m.readLine(); if (s === null) return PC(0); m.writeBytes(a[0].v, [...utf8(s.replace(/\r?\n$/, '')), 0]); return a[0]; },
-    fgets: (m, a) => { let s = m.readLine(); if (s === null) return PC(0); const b = utf8(s).slice(0, Math.max(0, a[1].v - 1)); m.writeBytes(a[0].v, [...b, 0]); return a[0]; },
+    gets: (m, a) => {
+      const b = m.readLine(); if (b === null) return PC(0);
+      let n = b.length;
+      if (n && b[n - 1] === 10) { n--; if (n && b[n - 1] === 13) n--; }
+      m.writeBytes(a[0].v, [...b.subarray(0, n), 0]); return a[0];
+    },
+    fgets: (m, a) => { const b = m.readLine(); if (b === null) return PC(0); m.writeBytes(a[0].v, [...b.subarray(0, Math.max(0, a[1].v - 1)), 0]); return a[0]; },
     strlen: (m, a) => ({ t: T.ulong, v: m.cbytes(a[0].v).length }),
     strcpy: (m, a) => { m.writeBytes(a[0].v, [...m.cbytes(a[1].v), 0]); return a[0]; },
     strncpy: (m, a) => { const b = m.cbytes(a[1].v); const n = a[2].v; const out = []; for (let i = 0; i < n; i++) out.push(i < b.length ? b[i] : 0); m.writeBytes(a[0].v, out); return a[0]; },
@@ -1530,27 +1667,46 @@ function cinterpFactory() {
     strchr: (m, a) => { const b = m.cbytes(a[0].v); const c = a[1].v & 255; if (c === 0) return PC(a[0].v + b.length); const i = b.indexOf(c); return PC(i < 0 ? 0 : a[0].v + i); },
     strrchr: (m, a) => { const b = m.cbytes(a[0].v); const i = b.lastIndexOf(a[1].v & 255); return PC(i < 0 ? 0 : a[0].v + i); },
     strstr: (m, a) => { const h = String.fromCharCode(...m.cbytes(a[0].v)), n = String.fromCharCode(...m.cbytes(a[1].v)); const i = h.indexOf(n); return PC(i < 0 ? 0 : a[0].v + i); },
-    memset: (m, a) => { for (let i = 0; i < a[2].v; i++) m.store(a[0].v + i, T.uchar, a[1].v); return a[0]; },
-    memcpy: (m, a) => { m.copyMem(a[0].v, a[1].v, a[2].v); return a[0]; },
+    // memset: 블록마다 범위 검사 한 번 + 한꺼번에 채우기 (예전: 바이트마다 store → 수 MB 에 수 초)
+    memset: (m, a) => { const n = Math.trunc(a[2].v); if (n > 0) m.writeRun(a[0].v, n, a[1].v & 0xff, null); return a[0]; },
+    memcpy: (m, a) => { const n = Math.trunc(a[2].v); if (n > 0) m.copyMem(a[0].v, a[1].v, n); return a[0]; },
+    memmove: (m, a) => { const n = Math.trunc(a[2].v); if (n > 0) m.copyMem(a[0].v, a[1].v, n); return a[0]; },
+    memcmp: (m, a) => {
+      const n = Math.trunc(a[2].v);
+      if (n <= 0) return I(0);
+      m.check(a[0].v, n, false); m.check(a[1].v, n, false);
+      const s1 = m.segOf(a[0].v), s2 = m.segOf(a[1].v), o1 = a[0].v - s1.base, o2 = a[1].v - s2.base;
+      for (let i = 0; i < n; i++) { const x = s1.u8[o1 + i], y = s2.u8[o2 + i]; if (x !== y) return I(x < y ? -1 : 1); }
+      return I(0);
+    },
     malloc: (m, a) => { if (a[0].v <= 0) return { t: ptrT(T.void), v: 0 }; return { t: ptrT(T.void), v: m.alloc('heap', a[0].v, 8, { elemType: null }).addr }; },
     calloc: (m, a) => { const n = a[0].v * a[1].v; const al = m.alloc('heap', n, 8, { elemType: null }); m.zero(al.addr, n); return { t: ptrT(T.void), v: al.addr }; },
     realloc: (m, a, l) => {
-      const old = a[0].v ? m.allocs.find(x => x.kind === 'heap' && x.alive && x.addr === a[0].v) : null;
+      const old = a[0].v ? m.liveHeap.get(a[0].v) || null : null;
       const al = m.alloc('heap', a[1].v, 8, { elemType: old ? old.elemType : null });
-      if (old) { m.copyMem(al.addr, old.addr, Math.min(old.size, a[1].v)); old.alive = false; }
+      if (old) { m.copyMem(al.addr, old.addr, Math.min(old.size, a[1].v)); old.alive = false; m.liveHeap.delete(old.addr); }
       return { t: ptrT(T.void), v: al.addr };
     },
     free: (m, a, l) => {
       const p = a[0].v;
       if (!p) return null;
-      const al = m.allocs.find(x => x.kind === 'heap' && x.addr === p);
-      if (!al) throw new CError('free() 에는 malloc 으로 받은 주소만 넘길 수 있어요', l);
-      if (!al.alive) throw new CError('이미 free 한 메모리를 또 free 했어요 (double free)', l);
+      const al = m.liveHeap.get(p);
+      if (!al) {
+        // 살아 있는 블록이 아니면: 예전에 free 한 블록 시작 주소인지(double free) 아닌지
+        const h = p >= HEAP_BASE && p < MEM_SIZE ? m.sh.blockAt(p) : null;
+        if (h && h.addr === p) throw new CError('이미 free 한 메모리를 또 free 했어요 (double free)', l);
+        throw new CError('free() 에는 malloc 으로 받은 주소만 넘길 수 있어요', l);
+      }
       al.alive = false;
-      m.initMap.fill(0, al.addr, al.addr + al.size);
+      m.liveHeap.delete(p);    // 살아 있는 블록 목록에서 빼기 (해제 후 접근 진단용으로 주소 기록만 남김)
+      if (m.lastAlloc === al) m.lastAlloc = null;
+      const s = m.sh;
+      s.init.fill(0, al.addr - s.base, al.addr - s.base + al.size);
       return null;
     },
-    abs: (m, a) => I(Math.abs(a[0].v)), labs: (m, a) => ({ t: T.long, v: Math.abs(a[0].v) }),
+    abs: (m, a) => I(Math.abs(a[0].v)),
+    labs: (m, a) => { const x = a[0].bv ?? toBig(a[0].v); return { t: T.long, v: x < 0n ? -x : x }; },
+    llabs: (m, a) => { const x = a[0].bv ?? toBig(a[0].v); return { t: T.long, v: x < 0n ? -x : x }; },
     fabs: (m, a) => D(Math.abs(a[0].v)), pow: (m, a) => D(Math.pow(a[0].v, a[1].v)), sqrt: (m, a) => D(Math.sqrt(a[0].v)),
     floor: (m, a) => D(Math.floor(a[0].v)), ceil: (m, a) => D(Math.ceil(a[0].v)), round: (m, a) => D(Math.sign(a[0].v) * Math.round(Math.abs(a[0].v))),
     sin: (m, a) => D(Math.sin(a[0].v)), cos: (m, a) => D(Math.cos(a[0].v)), tan: (m, a) => D(Math.tan(a[0].v)),
@@ -1564,13 +1720,13 @@ function cinterpFactory() {
     isspace: (m, a) => I(/[ \t\n\r\f\v]/.test(String.fromCharCode(a[0].v)) ? 1 : 0),
     toupper: (m, a) => I(a[0].v >= 97 && a[0].v <= 122 ? a[0].v - 32 : a[0].v),
     tolower: (m, a) => I(a[0].v >= 65 && a[0].v <= 90 ? a[0].v + 32 : a[0].v),
-    atoi: (m, a) => I(parseInt(m.cstr(a[0].v), 10) || 0), atol: (m, a) => ({ t: T.long, v: parseInt(m.cstr(a[0].v), 10) || 0 }),
+    atoi: (m, a) => I(parseInt(m.cstr(a[0].v), 10) || 0), atol: (m, a) => ({ t: T.long, v: cAtoll(m.cstr(a[0].v)) }), atoll: (m, a) => ({ t: T.long, v: cAtoll(m.cstr(a[0].v)) }),
     atof: (m, a) => D(parseFloat(m.cstr(a[0].v)) || 0),
     rand: m => { m.seed = (m.seed * 1103515245 + 12345) % 2147483648; return I(Math.floor(m.seed / 65536) % 32768); },
     srand: (m, a) => { m.seed = a[0].v >>> 0; return null; },
     time: () => ({ t: T.long, v: 0 }),
     exit: (m, a) => { throw new ExitSig(a[0] ? a[0].v : 0); },
-    system: () => I(0), Sleep: () => null, sleep: () => I(0), fflush: () => I(0), getch: m => I(m.inPos < m.stdin.length ? m.stdin.charCodeAt(m.inPos++) : -1),
+    system: () => I(0), Sleep: () => null, sleep: () => I(0), fflush: () => I(0), getch: m => I(m.inPos < m.inB.length ? m.inB[m.inPos++] : -1),
   };
 
   /* ---------------- 진입점 ---------------- */
