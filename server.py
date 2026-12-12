@@ -1,0 +1,179 @@
+"""코드 시각화 도구 로컬 서버.
+
+- 정적 파일(index.html 등)을 제공하고
+- POST /api/java 로 받은 Java 코드를 컴파일 → JavaTracer(JDI)로 한 줄씩 추적해서 JSON 으로 돌려준다.
+
+실행: python server.py  (기본 포트 8765)
+"""
+import http.server
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import threading
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+JAVA_SRC = os.path.join(ROOT, 'java')
+JAVA_BUILD = os.path.join(ROOT, 'java', 'build')
+PORT = int(os.environ.get('PORT', '8765'))
+MAX_STEPS = 1000
+_build_lock = threading.Lock()
+
+
+def find_tool(name):
+    exe = name + ('.exe' if os.name == 'nt' else '')
+    home = os.environ.get('JAVA_HOME')
+    if home and os.path.exists(os.path.join(home, 'bin', exe)):
+        return os.path.join(home, 'bin', exe)
+    return shutil.which(name)
+
+
+def run(cmd, timeout=60, stdin_bytes=None):
+    p = subprocess.run(cmd, input=stdin_bytes, capture_output=True, timeout=timeout)
+    return p.returncode, p.stdout.decode('utf-8', 'replace'), p.stderr.decode('utf-8', 'replace')
+
+
+def ensure_tracer():
+    """JavaTracer / JTLauncher 를 (필요하면) 컴파일한다."""
+    javac = find_tool('javac')
+    if not javac:
+        raise RuntimeError('javac 를 찾을 수 없어요. JDK(17 이상)를 설치하고 PATH 또는 JAVA_HOME 을 설정해 주세요.')
+    with _build_lock:
+        srcs = [os.path.join(JAVA_SRC, f) for f in ('JavaTracer.java', 'JTLauncher.java')]
+        outs = [os.path.join(JAVA_BUILD, f) for f in ('JavaTracer.class', 'JTLauncher.class')]
+        if all(os.path.exists(o) for o in outs) and \
+                min(os.path.getmtime(o) for o in outs) > max(os.path.getmtime(s) for s in srcs):
+            return
+        os.makedirs(JAVA_BUILD, exist_ok=True)
+        code, out, err = run([javac, '-J-Duser.language=en', '-encoding', 'UTF-8', '-d', JAVA_BUILD] + srcs)
+        if code != 0:
+            raise RuntimeError('추적기 컴파일 실패:\n' + err + out)
+
+
+def kill_tree(p):
+    """추적기와 그 아래에서 돌던 사용자 프로그램 JVM 까지 모두 종료"""
+    try:
+        if os.name == 'nt':
+            subprocess.run(['taskkill', '/F', '/T', '/PID', str(p.pid)], capture_output=True)
+        else:
+            p.kill()
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        p.communicate(timeout=5)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def find_main_class(code):
+    mains = [m.start() for m in re.finditer(r'\bstatic\s+(?:final\s+)?(?:public\s+)?void\s+main\s*\(', code)]
+    if not mains:
+        return None
+    best = None
+    for c in re.finditer(r'\b(?:class|enum|record|interface)\s+([A-Za-z_]\w*)', code):
+        if c.start() < mains[0]:
+            best = c.group(1)
+    return best
+
+
+def trace_java(code, stdin):
+    java = find_tool('java')
+    if not java:
+        return {'ok': False, 'fatal': 'java 를 찾을 수 없어요. JDK(17 이상)를 설치해 주세요.'}
+    try:
+        ensure_tracer()
+    except Exception as e:  # noqa: BLE001
+        return {'ok': False, 'fatal': str(e)}
+
+    # package 선언은 지운다 (줄 수는 유지)
+    code = re.sub(r'^(\s*)package\s+[\w.]+\s*;', lambda m: m.group(1), code, flags=re.M)
+    main_cls = find_main_class(code)
+    if not main_cls:
+        return {'ok': False, 'syntax': True, 'error': {'line': 1, 'msg': 'public static void main(String[] args) 메서드가 있는 클래스가 필요해요.'}, 'steps': [], 'out': ''}
+    pub = re.search(r'\bpublic\s+(?:final\s+|abstract\s+)*(?:class|enum|record|interface)\s+([A-Za-z_]\w*)', code)
+    file_name = (pub.group(1) if pub else main_cls) + '.java'
+
+    work = tempfile.mkdtemp(prefix='cv_java_')
+    try:
+        src_dir = os.path.join(work, 'src')
+        cls_dir = os.path.join(work, 'classes')
+        os.makedirs(src_dir)
+        os.makedirs(cls_dir)
+        src = os.path.join(src_dir, file_name)
+        with open(src, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(code)
+        rc, out, err = run([find_tool('javac'), '-J-Duser.language=en', '-encoding', 'UTF-8', '-g', '-d', cls_dir, src])
+        if rc != 0:
+            text = (err or out).replace('\r\n', '\n')
+            errs = re.findall(r'\.java:(\d+): error: (.*)', text)
+            if errs:
+                line = int(errs[0][0])
+                msg = '\n'.join(f'{l}번째 줄: {m}' for l, m in errs[:5])
+            else:
+                line, msg = 0, text.strip()[:800]
+            return {'ok': False, 'syntax': True, 'error': {'line': line, 'msg': '컴파일 오류\n' + msg}, 'steps': [], 'out': ''}
+        stdin_file = os.path.join(work, 'stdin.txt')
+        with open(stdin_file, 'w', encoding='utf-8', newline='\n') as f:
+            f.write(stdin or '')
+        cmd = [java, '-Dfile.encoding=UTF-8', '-cp', JAVA_BUILD, 'JavaTracer', cls_dir, main_cls, stdin_file, str(MAX_STEPS), JAVA_BUILD]
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        try:
+            ob, eb = p.communicate(timeout=60)
+        except subprocess.TimeoutExpired:
+            kill_tree(p)
+            return {'ok': False, 'fatal': '실행 시간이 너무 오래 걸려서(60초) 멈췄어요.'}
+        out, err = ob.decode('utf-8', 'replace'), eb.decode('utf-8', 'replace')
+        try:
+            return json.loads(out)
+        except json.JSONDecodeError:
+            return {'ok': False, 'fatal': '추적기 실행 실패:\n' + (err or out)[:1500]}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+class Handler(http.server.SimpleHTTPRequestHandler):
+    def __init__(self, *a, **kw):
+        super().__init__(*a, directory=ROOT, **kw)
+
+    def end_headers(self):
+        self.send_header('Cache-Control', 'no-store')
+        super().end_headers()
+
+    def log_message(self, fmt, *args):
+        sys.stderr.write('[server] ' + (fmt % args) + '\n')
+
+    def _json(self, obj, status=200):
+        body = json.dumps(obj, ensure_ascii=False).encode('utf-8')
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_GET(self):
+        if self.path == '/api/health':
+            return self._json({'ok': True, 'java': bool(find_tool('java') and find_tool('javac'))})
+        return super().do_GET()
+
+    def do_POST(self):
+        if self.path != '/api/java':
+            return self._json({'ok': False, 'fatal': 'not found'}, 404)
+        n = int(self.headers.get('Content-Length', '0'))
+        try:
+            req = json.loads(self.rfile.read(n).decode('utf-8'))
+        except Exception:  # noqa: BLE001
+            return self._json({'ok': False, 'fatal': '잘못된 요청'}, 400)
+        self._json(trace_java(req.get('code', ''), req.get('stdin', '')))
+
+
+if __name__ == '__main__':
+    os.chdir(ROOT)
+    srv = http.server.ThreadingHTTPServer(('127.0.0.1', PORT), Handler)
+    print(f'코드 시각화 도구: http://localhost:{PORT}  (끄려면 Ctrl+C)')
+    try:
+        srv.serve_forever()
+    except KeyboardInterrupt:
+        pass

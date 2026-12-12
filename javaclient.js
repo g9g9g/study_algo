@@ -1,0 +1,198 @@
+'use strict';
+/* Java: 로컬 서버(server.py)의 /api/java 로 보내서 JDI 추적 결과를 받는다 */
+
+const JAVA_EXAMPLES = [
+  { name: '배열 합계와 최댓값', stdin: '', code:
+`public class Main {
+    public static void main(String[] args) {
+        int[] arr = {4, 8, 15, 16, 23};
+        int sum = 0;
+        int max = arr[0];
+        for (int i = 0; i < arr.length; i++) {
+            sum += arr[i];
+            if (arr[i] > max) max = arr[i];
+        }
+        System.out.println("합계: " + sum + ", 최댓값: " + max);
+    }
+}
+` },
+  { name: '버블 정렬', stdin: '', code:
+`public class Main {
+    public static void main(String[] args) {
+        int[] a = {5, 2, 9, 1, 6};
+        for (int i = 0; i < a.length - 1; i++) {
+            for (int j = 0; j < a.length - 1 - i; j++) {
+                if (a[j] > a[j + 1]) {
+                    int t = a[j];
+                    a[j] = a[j + 1];
+                    a[j + 1] = t;
+                }
+            }
+        }
+        System.out.println(java.util.Arrays.toString(a));
+    }
+}
+` },
+  { name: '재귀 — 팩토리얼 (호출 스택)', stdin: '', code:
+`public class Main {
+    static int fact(int n) {
+        if (n <= 1) return 1;
+        return n * fact(n - 1);
+    }
+
+    public static void main(String[] args) {
+        int r = fact(4);
+        System.out.println(r);
+    }
+}
+` },
+  { name: '클래스와 객체 (생성자, this)', stdin: '', code:
+`class Account {
+    String owner;
+    int balance;
+
+    Account(String owner, int balance) {
+        this.owner = owner;
+        this.balance = balance;
+    }
+
+    void deposit(int amount) {
+        balance += amount;
+    }
+}
+
+public class Main {
+    public static void main(String[] args) {
+        Account a = new Account("Kim", 1000);
+        Account b = a;
+        b.deposit(500);
+        System.out.println(a.owner + ": " + a.balance);
+    }
+}
+` },
+  { name: '상속과 오버라이딩 (정처기 단골)', stdin: '', code:
+`class Parent {
+    int x = 10;
+    void show() {
+        System.out.println("Parent " + x);
+    }
+}
+
+class Child extends Parent {
+    int x = 20;
+    @Override
+    void show() {
+        System.out.println("Child " + x);
+    }
+}
+
+public class Main {
+    public static void main(String[] args) {
+        Parent p = new Child();
+        p.show();
+        System.out.println(p.x);
+    }
+}
+` },
+  { name: 'static 변수 (모든 객체가 공유)', stdin: '', code:
+`class Counter {
+    static int total = 0;
+    int mine = 0;
+
+    void inc() {
+        total++;
+        mine++;
+    }
+}
+
+public class Main {
+    public static void main(String[] args) {
+        Counter c1 = new Counter();
+        Counter c2 = new Counter();
+        c1.inc();
+        c1.inc();
+        c2.inc();
+        System.out.println(c1.mine + " " + c2.mine + " " + Counter.total);
+    }
+}
+` },
+  { name: 'ArrayList / HashMap', stdin: '', code:
+`import java.util.*;
+
+public class Main {
+    public static void main(String[] args) {
+        List<String> names = new ArrayList<>();
+        names.add("Kim");
+        names.add("Lee");
+        names.add("Park");
+        Map<String, Integer> len = new HashMap<>();
+        for (String n : names) {
+            len.put(n, n.length());
+        }
+        names.remove(0);
+        System.out.println(names + " " + len);
+    }
+}
+` },
+  { name: '2차원 배열', stdin: '', code:
+`public class Main {
+    public static void main(String[] args) {
+        int[][] grid = new int[3][4];
+        for (int r = 0; r < 3; r++) {
+            for (int c = 0; c < 4; c++) {
+                grid[r][c] = r * 4 + c;
+            }
+        }
+        System.out.println(grid[2][3]);
+    }
+}
+` },
+  { name: '입력 받기 (Scanner)', stdin: '5\n3 1 4 1 5', code:
+`import java.util.Scanner;
+
+public class Main {
+    public static void main(String[] args) {
+        Scanner sc = new Scanner(System.in);
+        int n = sc.nextInt();
+        int total = 0;
+        for (int i = 0; i < n; i++) {
+            total += sc.nextInt();
+        }
+        System.out.println("합계: " + total);
+    }
+}
+` },
+  { name: '프로그래머스 스타일 — solution 메서드', stdin: '[1, 5, 2, 6, 3, 7, 4], [[2, 5, 3], [4, 4, 1], [1, 7, 3]]', code:
+`import java.util.Arrays;
+
+class Solution {
+    public int[] solution(int[] array, int[][] commands) {
+        int[] answer = new int[commands.length];
+        for (int c = 0; c < commands.length; c++) {
+            int[] part = Arrays.copyOfRange(array, commands[c][0] - 1, commands[c][1]);
+            Arrays.sort(part);
+            answer[c] = part[commands[c][2] - 1];
+        }
+        return answer;
+    }
+}
+` },
+];
+
+async function javaTrace(code, stdin) {
+  if (location.protocol === 'file:') {
+    return { ok: false, fatal: 'Java는 로컬 서버로 열었을 때만 실행돼요. 폴더의 실행.bat 을 더블클릭해서 http://localhost:8765 로 열어 주세요.' };
+  }
+  let r;
+  try {
+    r = await fetch('/api/java', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, stdin }) });
+  } catch (e) {
+    return { ok: false, fatal: '로컬 서버에 연결하지 못했어요. 실행.bat(server.py)으로 열었는지 확인해 주세요.' };
+  }
+  if (!r.ok) {
+    return { ok: false, fatal: r.status === 404 || r.status === 501
+      ? 'Java 실행은 server.py 가 필요해요. 실행.bat 으로 다시 열어 주세요.'
+      : `서버 오류 (${r.status})` };
+  }
+  return r.json();
+}

@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>코드 시각화 도구</title>
+<script>try { if (localStorage.getItem('cv-theme') === 'dark') document.documentElement.classList.add('dark'); } catch (e) {}</script>
+<link rel="stylesheet" href="style.css?v=25">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand"><span class="logo">▶</span>코드 시각화 도구</div>
+  <nav class="tabs">
+    <button class="tab active" data-tab="py">🧩 알고리즘 (Java · C · Python)</button>
+    <button class="tab" data-tab="sql">🗄️ SQL</button>
+  </nav>
+  <div class="status" id="status"></div>
+  <button class="themebtn" id="theme-btn" title="라이트 / 다크 테마 바꾸기">🌙 다크</button>
+</header>
+
+<main>
+  <!-- ================= Python ================= -->
+  <section id="tab-py" class="tabpanel active">
+    <div class="layout">
+      <div class="col-left">
+        <div class="panel grow">
+          <div class="toolbar">
+            <select id="code-lang" title="언어 선택"><option value="java" selected>☕ Java</option><option value="c">🅲 C</option><option value="py">🐍 Python</option></select>
+            <select id="py-example" title="예제 불러오기"></select>
+            <div class="spacer"></div>
+            <button id="py-edit" class="hidden">✎ 코드 수정</button>
+            <button id="py-run" class="primary">▶ 시각화 실행 <kbd>Ctrl+Enter</kbd></button>
+          </div>
+          <div class="editor" id="py-editor-wrap">
+            <div class="gutter" id="py-gutter"></div>
+            <textarea id="py-code" spellcheck="false" autocomplete="off"></textarea>
+          </div>
+          <div class="sniphint" id="py-sniphint"></div>
+          <div class="codeview hidden" id="py-codeview"></div>
+          <div class="legend hidden" id="py-legend">
+            <span class="lg lg-prev"></span>방금 실행한 줄
+            <span class="lg lg-next"></span>다음에 실행할 줄
+            <span class="muted">· 줄을 클릭하면 그 줄이 실행되는 단계로 이동</span>
+          </div>
+        </div>
+        <div class="panel">
+          <div class="panel-title" id="py-stdin-title">입력값 (stdin) <span class="muted">Python input() · C scanf · Java Scanner 로 읽혀요</span></div>
+          <textarea id="py-stdin" class="stdin" spellcheck="false" rows="3" placeholder="예) 5&#10;3 1 4 1 5"></textarea>
+        </div>
+        <div class="panel player hidden" id="py-player">
+          <div class="ctrls">
+            <button data-act="first" title="처음으로">⏮</button>
+            <button data-act="prev" title="이전 단계 (←)">◀ 이전</button>
+            <button data-act="play" class="primary" id="py-play">▶ 재생</button>
+            <button data-act="next" title="다음 단계 (→)">다음 ▶</button>
+            <button data-act="last" title="끝으로">⏭</button>
+            <select id="py-speed" title="재생 속도">
+              <option value="1500">느리게</option>
+              <option value="800" selected>보통</option>
+              <option value="350">빠르게</option>
+              <option value="120">매우 빠르게</option>
+            </select>
+          </div>
+          <input type="range" id="py-slider" min="0" max="0" value="0">
+          <div class="stepinfo"><span class="stepno" id="py-stepno"></span><span id="py-stepdesc"></span></div>
+        </div>
+      </div>
+      <div class="col-right">
+        <div class="panel grow">
+          <div class="panel-title"><span id="py-viz-title">메모리 상태</span> <span class="muted" id="py-viz-sub">왼쪽: 변수(함수 호출마다 프레임) · 오른쪽: 리스트·딕셔너리 같은 객체 · 노란색 = 방금 바뀐 값</span>
+            <span class="vizmode"><button data-vm="mem" class="on">🧠 메모리</button><button data-vm="dot">🎮 도트 무대</button></span></div>
+          <div class="dotstage hidden" id="py-dot"><canvas></canvas><div class="dot-bubble hidden"></div></div>
+          <div class="viz" id="py-viz">
+            <div class="placeholder">
+              <div class="big">🧩</div>
+              코드를 작성하고 <b>▶ 시각화 실행</b>을 누르면<br>한 줄씩 변수와 자료구조가 어떻게 바뀌는지 보여드려요.
+              <div class="muted small">Python은 처음 실행할 때 엔진을 내려받느라 10초 정도 걸려요 · C는 브라우저에서 바로 · Java는 실행.bat(로컬 서버)으로 열었을 때 동작해요.</div>
+            </div>
+          </div>
+        </div>
+        <div class="panel console">
+          <div class="panel-title">출력 (print)</div>
+          <pre id="py-out"></pre>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ================= SQL ================= -->
+  <section id="tab-sql" class="tabpanel">
+    <div class="layout">
+      <div class="col-left">
+        <div class="panel">
+          <details id="sql-setup-box">
+            <summary class="panel-title">① 테이블 &amp; 데이터 <span class="muted">(CREATE / INSERT — 실행할 때마다 새로 만들어요)</span></summary>
+            <div class="editor small-editor">
+              <div class="gutter" id="sql-setup-gutter"></div>
+              <textarea id="sql-setup" spellcheck="false" autocomplete="off"></textarea>
+            </div>
+          </details>
+        </div>
+        <div class="panel grow">
+          <div class="toolbar">
+            <span class="panel-title inline">② 쿼리</span>
+            <select id="sql-example" title="예제 불러오기"></select>
+            <div class="spacer"></div>
+            <button id="sql-run" class="primary">▶ 시각화 실행 <kbd>Ctrl+Enter</kbd></button>
+          </div>
+          <div class="editor">
+            <div class="gutter" id="sql-gutter"></div>
+            <textarea id="sql-code" spellcheck="false" autocomplete="off"></textarea>
+          </div>
+          <div class="hint">
+            여러 문장을 쓰면 앞 문장들은 먼저 실행하고 <b>마지막 문장</b>을 시각화해요.<br>
+            SQLite 엔진이라 오라클과 다른 점이 있어요: <code>NVL</code>·<code>NVL2</code>·<code>DECODE</code>·<code>DUAL</code>·<code>MINUS</code>는 지원하도록 맞춰뒀지만 <code>ROWNUM</code>, <code>(+)</code> 조인은 안 돼요. 정수끼리 나누면 소수점이 버려져요(7/2=3).
+          </div>
+        </div>
+      </div>
+      <div class="col-right">
+        <div class="panel grow">
+          <div class="sql-head">
+            <pre class="querybox" id="sql-query"><span class="muted">쿼리를 실행하면 여기에 현재 단계에 해당하는 부분이 표시돼요.</span></pre>
+            <div class="order-ref" id="sql-order-ref"></div>
+            <div class="chips" id="sql-chips"></div>
+          </div>
+          <div class="sql-step">
+            <div class="step-title" id="sql-step-title"></div>
+            <div class="step-desc" id="sql-step-desc"></div>
+            <div class="step-body" id="sql-step-body">
+              <div class="placeholder">
+                <div class="big">🗄️</div>
+                쿼리를 실행하면 <b>FROM → WHERE → GROUP BY → HAVING → SELECT → ORDER BY</b><br>
+                실제 실행 순서대로 중간 결과 테이블을 단계별로 보여드려요.
+              </div>
+            </div>
+          </div>
+          <div class="sql-nav">
+            <button id="sql-prev">◀ 이전 단계</button>
+            <span id="sql-stepno" class="muted"></span>
+            <button id="sql-next" class="primary">다음 단계 ▶</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/pyodide/v0.27.2/full/pyodide.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/sql-wasm.js"></script>
+<script src="common.js?v=25"></script>
+<script src="cinterp.js?v=25"></script>
+<script src="cview.js?v=25"></script>
+<script src="javaclient.js?v=25"></script>
+<script src="py.js?v=25"></script>
+<script src="dotview.js?v=25"></script>
+<script src="sqlviz.js?v=25"></script>
+</body>
+</html>
