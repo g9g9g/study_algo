@@ -290,7 +290,7 @@ print(a, b, c)
 ` },
 ];
 
-const PY = { steps: [], out: '', idx: 0, timer: null, codeLines: [], viewing: false, lang: 'py', runLang: 'py', saved: {} };
+const PY = { steps: [], out: '', idx: 0, timer: null, codeLines: [], viewing: false, lang: 'py', runLang: 'py', saved: {}, running: false, runner: null };
 
 const C_KW = new Set('auto break case char const continue default do double else enum extern float for goto if int long register return short signed sizeof static struct switch typedef union unsigned void volatile while NULL bool true false'.split(' '));
 const JAVA_KW = new Set('abstract boolean break byte case catch char class continue default do double else enum extends final finally float for if implements import instanceof int interface long new null package private protected public return short static super switch this throw throws try void while true false var'.split(' '));
@@ -630,7 +630,7 @@ function pySetLang(lang) {
     java: 'Java 코드는 이 PC의 JDK로 실제 실행하면서 디버거로 한 줄씩 읽어와요. (실행.bat 으로 열어야 동작)',
   }[lang];
   $('#py-viz').innerHTML = `<div class="placeholder"><div class="big">${lang === 'py' ? '🐍' : lang === 'c' ? '🅲' : '☕'}</div>${hint}<br><b>▶ 시각화 실행</b>을 눌러 보세요.</div>`;
-  if (lang === 'py') loadPy().catch(() => {});
+  if (lang === 'py') pyPreload();
   if (typeof DOT !== 'undefined' && DOT.on) dotIdle();
 }
 let pyodideP = null;
@@ -675,13 +675,16 @@ function initPy() {
     if (!LANG[l0]) l0 = 'java';
     $('#code-lang').value = l0; pySetLang(l0); }
   $('#py-run').addEventListener('click', pyRun);
+  $('#py-stop').addEventListener('click', pyStopRun);
+  // 실행 중 Esc = 중지 (자동완성 팝업이 열려 있으면 팝업이 먼저 Esc 를 가져감)
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && PY.runner && PY.runner.busy) { e.preventDefault(); pyStopRun(); } });
   $('#py-edit').addEventListener('click', pyShowEditor);
   $$('#py-player [data-act]').forEach(b => b.addEventListener('click', () => pyAct(b.dataset.act)));
   $('#py-slider').addEventListener('input', e => { pyStop(); pyGo(+e.target.value); });
   window.addEventListener('resize', () => { if (PY.viewing && currentTab === 'py') (PY.runLang === 'c' ? cDrawArrows : pyDrawArrows)(); });
   $('#py-viz').addEventListener('scroll', () => {}, { passive: true });
   // 첫 화면 열자마자 엔진을 미리 받아둔다
-  setTimeout(() => loadPy().catch(() => {}), 300);
+  setTimeout(pyPreload, 300);
 }
 
 window.pyKey = e => {
@@ -705,7 +708,111 @@ function pyShowEditor() {
   $('#py-code').focus();
 }
 
+/* ---------- Python · C 실행: Web Worker(runner.js) 우선, 안 되면 메인 스레드 ---------- */
+const C_MAX_STEPS = 2000;
+
+/** Python 엔진 미리 받기 (워커가 되면 워커에서, 아니면 예전처럼 메인 스레드에서) */
+function pyPreload() {
+  const fallback = () => loadPy().catch(() => {});
+  if (!CvRunner.supported()) { fallback(); return; }
+  RUNNERS.py.preloadPy().then(ok => { if (!ok) fallback(); });
+}
+
+function pyStopBtn(on) {
+  $('#py-stop').classList.toggle('hidden', !on);
+  $('#py-run').classList.toggle('hidden', !!on);
+}
+
+function pyStopRun() {
+  if (PY.runner && PY.runner.stop()) pyStopBtn(false);
+}
+
+function pyShowAbort(title, detail, status) {
+  setStatus(status, 'bad');
+  $('#py-viz').innerHTML = `<div class="errbox"><b>${title}</b><br>${detail}</div>`;
+}
+
+function pyShowEngineError(msg) {
+  setStatus('Python 엔진 로드 실패', 'bad');
+  $('#py-viz').innerHTML = `<div class="errbox"><b>Python 엔진을 불러오지 못했어요.</b><br>인터넷 연결을 확인하고 다시 시도해 주세요.<br><span class="muted">${esc(msg)}</span></div>`;
+}
+
+/** 예전 방식: 메인 스레드에서 실행 (워커를 못 쓸 때). 실패 화면을 그렸으면 null */
+async function pyRunMainThread(lang, code, stdin, maxSteps) {
+  if (lang === 'c') {
+    setStatus('실행 중…', 'busy');
+    await new Promise(r => setTimeout(r, 20));
+    return CInterp.trace(code, stdin, maxSteps);
+  }
+  let py;
+  try {
+    py = await loadPy();
+  } catch (err) {
+    pyShowEngineError(err.message || err);
+    return null;
+  }
+  setStatus('실행 중…', 'busy');
+  await new Promise(r => setTimeout(r, 20));
+  const fn = py.globals.get('run_trace');
+  try {
+    return JSON.parse(fn(code, stdin, maxSteps));
+  } catch (err) {
+    return { ok: false, error: { msg: String(err.message || err), line: 0 }, steps: [], out: '' };
+  } finally {
+    fn.destroy();
+  }
+}
+
+/** Python · C 실행 → 단계 결과(res). 중지·타임아웃·엔진 실패면 화면을 그리고 null */
+async function pyRunEngine(lang, code, stdin) {
+  const maxSteps = lang === 'py' ? PY_MAX_STEPS : C_MAX_STEPS;
+  if (!CvRunner.supported()) return pyRunMainThread(lang, code, stdin, maxSteps);
+  const runner = RUNNERS[lang];
+  PY.runner = runner;
+  pyStopBtn(true);
+  setStatus(lang === 'py' && !runner.pyReady ? 'Python 엔진 준비 중…' : '실행 준비 중…', 'busy');
+  let ticker = null;
+  let r;
+  try {
+    r = await runner.run(lang, code, stdin, maxSteps, {
+      onStart() {
+        const t0 = Date.now();
+        const tick = () => setStatus(`실행 중… ${Math.floor((Date.now() - t0) / 1000)}초 · ■ 중지(Esc)로 멈출 수 있어요`, 'busy');
+        tick();
+        ticker = setInterval(tick, 1000);
+      },
+    });
+  } finally {
+    clearInterval(ticker);
+    PY.runner = null;
+    pyStopBtn(false);
+  }
+  if (r.fallback) return pyRunMainThread(lang, code, stdin, maxSteps);
+  // 워커를 끝냈으면 Python 엔진은 새 워커로 다시 받아 둔다 (상태 표시줄에는 멈춘 이유를 남긴 채로)
+  const repreload = why => { if (lang === 'py') { RUNNERS.py.statusPrefix = why + ' · '; pyPreload(); } };
+  const pyNote = lang === 'py' ? '<br><span class="muted">Python 엔진은 새로 준비해요 (다시 내려받느라 몇 초 걸릴 수 있어요).</span>' : '';
+  if (r.stopped) {
+    pyShowAbort('⏹ 실행을 중지했어요.', '중간에 멈춰서 기록된 단계는 없어요. 코드나 입력값을 고친 뒤 다시 <b>▶ 시각화 실행</b>을 눌러 주세요.' + pyNote, '중지됨');
+    repreload('중지됨');
+    return null;
+  }
+  if (r.timeout) {
+    pyShowAbort(`⏱ ${RUN_HARD_LIMIT_MS / 1000}초 안에 끝나지 않아서 강제로 멈췄어요.`,
+      '무한 루프이거나, 한 번의 호출이 아주 오래 걸리는 코드예요 (예: <code>sum(range(10**10))</code>). 작은 입력으로 다시 해 보세요.' + pyNote, '시간 초과로 중지');
+    repreload('시간 초과로 중지');
+    return null;
+  }
+  if (r.engineError) { pyShowEngineError(r.engineError); return null; }
+  if (r.crash) {
+    pyShowAbort('실행 엔진에 문제가 생겼어요.', esc(r.crash) + pyNote, '실행 실패');
+    repreload('실행 실패');
+    return null;
+  }
+  return r.res;
+}
+
 async function pyRun() {
+  if (PY.running) return;
   let code = $('#py-code').value;
   let stdin = $('#py-stdin').value;
   const prog = progMode(PY.lang, code);
@@ -721,37 +828,19 @@ async function pyRun() {
   }
   const lang = PY.lang;
   pyStop();
+  PY.running = true;
   $('#py-run').disabled = true;
   let res;
   try {
-    if (lang === 'py') {
-      let py;
-      try {
-        py = await loadPy();
-      } catch (err) {
-        setStatus('Python 엔진 로드 실패', 'bad');
-        $('#py-viz').innerHTML = `<div class="errbox"><b>Python 엔진을 불러오지 못했어요.</b><br>인터넷 연결을 확인하고 다시 시도해 주세요.<br><span class="muted">${esc(err.message || err)}</span></div>`;
-        return;
-      }
-      setStatus('실행 중…', 'busy');
-      await new Promise(r => setTimeout(r, 20));
-      const fn = py.globals.get('run_trace');
-      try {
-        res = JSON.parse(fn(code, stdin, PY_MAX_STEPS));
-      } catch (err) {
-        res = { ok: false, error: { msg: String(err.message || err), line: 0 }, steps: [], out: '' };
-      } finally {
-        fn.destroy();
-      }
-    } else if (lang === 'c') {
-      setStatus('실행 중…', 'busy');
-      await new Promise(r => setTimeout(r, 20));
-      res = CInterp.trace(code, stdin, 2000);
+    if (lang === 'py' || lang === 'c') {
+      res = await pyRunEngine(lang, code, stdin);
+      if (!res) return;
     } else {
       setStatus('Java 컴파일 · 실행 중… (몇 초 걸려요)', 'busy');
       res = await javaTrace(code, stdin);
     }
   } finally {
+    PY.running = false;
     $('#py-run').disabled = false;
   }
 

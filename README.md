@@ -59,6 +59,9 @@
 ### 단계가 많을 때
 - 처음 1000단계(C는 2000단계)까지만 한 줄씩 기록하고, 나머지는 **기록 없이 끝까지 실행**해요 → 출력과 마지막 상태는 그대로 볼 수 있어요
 - 8~10초 넘게 끝나지 않으면 무한 루프로 보고 멈춰요
+- Python·C는 백그라운드(Web Worker)에서 실행돼서 실행 중에도 화면이 멈추지 않아요. **■ 중지** 버튼(또는 `Esc`)으로 언제든 끊을 수 있고, 15초 안에 안 끝나면 자동으로 끊어요
+  - 중지하면 그때까지의 단계는 남지 않아요. Python은 중지한 뒤 엔진을 다시 준비해요(몇 초)
+  - 브라우저가 Worker를 막으면 예전처럼 화면에서 바로 실행해요(이때는 중지 버튼이 안 나와요)
 - 그래도 흐름을 이해하려면 문제의 작은 예제 입력을 넣는 게 제일 좋아요
 
 ### 백준 · 프로그래머스 코드 그대로 넣기
@@ -77,5 +80,6 @@
 - `index.html` 화면 · `style.css` 스타일 · `common.js` 공통(에디터, 탭)
 - `py.js` 알고리즘 탭 제어 + Python 추적기(sys.settrace) + 객체 그림 (Java 그림도 같이 사용)
 - `cinterp.js` C 인터프리터 · `cview.js` C 메모리 그림 + C 예제
+- `runner.js` Python·C 실행용 Web Worker 관리 (중지 · 시간 초과 · Worker를 못 쓰면 메인 스레드로)
 - `javaclient.js` Java 예제 + 서버 호출 · `java/JavaTracer.java`, `java/JTLauncher.java` JDI 추적기
 - `server.py` 로컬 서버 (정적 파일 + `/api/java`) · `sqlviz.js` SQL 단계별 시각화

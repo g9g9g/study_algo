@@ -68,6 +68,8 @@ button:hover { border-color: #c4c8d6; background: #f8f9fc; }
 button:disabled { opacity: .4; cursor: default; }
 button.primary { background: var(--pri); color: #fff; border-color: var(--pri); font-weight: 600; }
 button.primary:hover { background: #4338ca; }
+button.danger { background: #dc2626; color: #fff; border-color: #dc2626; font-weight: 600; }
+button.danger:hover { background: #b91c1c; border-color: #b91c1c; }
 select { padding: 6px 8px; max-width: 260px; }
 
 /* ---------- editor ---------- */
@@ -345,6 +347,8 @@ html.dark button { background: #2a2a2e; border-color: #3a3a40; color: #d4d4d4; }
 html.dark button:hover { background: #33333a; border-color: #4a4a52; }
 html.dark button.primary { background: var(--pri); border-color: var(--pri); color: #fff; }
 html.dark button.primary:hover { background: #4f46e5; }
+html.dark button.danger { background: #dc2626; border-color: #dc2626; color: #fff; }
+html.dark button.danger:hover { background: #b91c1c; }
 html.dark .tab, html.dark .themebtn { background: transparent; border-color: transparent; }
 html.dark .tab.active { background: rgba(255,255,255,.15); }
 html.dark .themebtn { border-color: rgba(255,255,255,.2); }

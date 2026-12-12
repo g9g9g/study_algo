@@ -6,7 +6,9 @@
  *  지원: int/char/short/long/float/double/unsigned, 포인터, 배열(다차원·VLA),
  *        구조체/공용체/typedef/enum, static, switch, 재귀, 주요 표준 함수
  * ===================================================================== */
-const CInterp = (() => {
+// 팩토리 함수로 둔 이유: runner.js 가 이 함수의 소스(toString)를 Web Worker 안에 그대로 넣어서 쓴다.
+// 그래서 이 함수 안에서는 바깥 전역(DOM 등)을 쓰면 안 된다.
+function cinterpFactory() {
 
   class CError extends Error { constructor(msg, line) { super(msg); this.line = line || 0; } }
   class StepLimit extends Error {}
@@ -1600,4 +1602,5 @@ const CInterp = (() => {
   }
 
   return { trace, hex };
-})();
+}
+const CInterp = cinterpFactory();
