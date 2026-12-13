@@ -453,6 +453,7 @@ function initTheme() {
     const dark = document.documentElement.classList.toggle('dark');
     try { localStorage.setItem('cv-theme', dark ? 'dark' : 'light'); } catch (e) {}
     paint();
+    window.dispatchEvent(new Event('cv-themechange'));
     window.dispatchEvent(new Event('resize'));   // 화살표 등 다시 그리기
   });
   paint();

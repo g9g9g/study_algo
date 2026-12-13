@@ -372,7 +372,7 @@ CodeVisualizer.memory = (() => {
       if (widest + 3 > room) svg.setAttribute('width', Math.ceil(widest + 3));
     }
     svg.innerHTML = '<defs><marker id="trace-arrow" refX="9" refY="5" markerWidth="7" markerHeight="7" ' +
-      'viewBox="0 0 10 10" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#6366f1"/></marker></defs>' + paths;
+      'viewBox="0 0 10 10" orient="auto"><path class="memory-arrowhead" d="M0,0 L10,5 L0,10 z"/></marker></defs>' + paths;
   }
 
   function render(root, step, previous, language) {

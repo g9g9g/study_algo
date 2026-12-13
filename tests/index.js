@@ -11,3 +11,4 @@ require('./trace_history_model.test.js');
 require('./record_range.test.js');
 require('./ui_phase2.test.js');
 require('./share_persist.test.js');
+require('./color_tokens.test.js');

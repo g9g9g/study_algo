@@ -58,12 +58,10 @@ const DOT_SPRITE = [
   ['....y....', '....o....', '.ooooooo.', 'obbbbbbbo', 'oblkblkbo', 'obbbbbbbo', 'obbwwwbbo', '.ooooooo.', '..obbbo..', '.ob...bo.'],
   ['....y....', '....o....', '.ooooooo.', 'obbbbbbbo', 'oblkblkbo', 'obbbbbbbo', 'obbwwwbbo', '.ooooooo.', '..obbbo..', '..ob.bo..'],
 ];
-const DOT_PAL = [
-  { b: '#3b82f6', l: '#dbeafe' }, { b: '#ec4899', l: '#fce7f3' }, { b: '#22c55e', l: '#dcfce7' },
-  { b: '#f59e0b', l: '#fef3c7' }, { b: '#8b5cf6', l: '#ede9fe' }, { b: '#14b8a6', l: '#ccfbf1' },
-];
+const DOT_SPRITE_COLORS = ['blue', 'pink', 'green', 'amber', 'purple', 'teal'];
+const DOT_PAL = DOT_SPRITE_COLORS.map(() => ({ b: '', l: '' }));
 function dotSprite(ctx, x, y, pal, frame, alpha = 1, sc = 1) {
-  const map = { o: '#1e1b2e', b: pal.b, l: pal.l, k: '#111', w: '#fff', y: '#facc15' };
+  const map = { o: dotColors.ink, b: pal.b, l: pal.l, k: dotColors.eye, w: dotColors.white, y: dotColors.highlight };
   ctx.globalAlpha = alpha;
   DOT_SPRITE[frame].forEach((row, r) => {
     for (let c = 0; c < row.length; c++) {
@@ -200,6 +198,11 @@ function dotInit(refresh) {
   const box = $('#py-dot');
   DOT.canvas = box.querySelector('canvas');
   DOT.ctx = DOT.canvas.getContext('2d');
+  dotReadPalette();
+  window.addEventListener('cv-themechange', () => {
+    dotReadPalette();
+    if (DOT.on) dotDraw(performance.now());
+  });
   DOT.bubble = box.querySelector('.dot-bubble');
   new ResizeObserver(() => { if (DOT.on && box.clientWidth) dotResize(); }).observe(box);
   const wide = matchMedia('(min-width: 1440px)');
@@ -419,10 +422,26 @@ function dotLoop() {
 }
 
 /* ---------------- 그리기 ---------------- */
-const DC = {
-  sky: '#20223a', sky2: '#262a46', grid: '#2e3354', floor: '#3a4170', floor2: '#343b66', txt: '#e8ecff', dim: '#8a90b8',
-  hl: '#facc15', trail: '#2f6b5a', wall: '#6b4f3a', wall2: '#86624a', unknown: '#1a1c30', red: '#ef4444',
-};
+const dotColors = Object.create(null);
+const DOT_COLOR_ROLES = [
+  'ink', 'eye', 'white', 'highlight', 'sky', 'sky-grid',
+  'grid', 'floor', 'floor-alt', 'text', 'muted', 'trail',
+  'wall', 'wall-light', 'unknown', 'hud-error', 'shadow', 'hud-bg',
+  'hud-return', 'hud-reference', 'error-overlay', 'unknown-text', 'label-bg', 'ghost-text',
+  'range-error', 'rail', 'bar-odd', 'bar-even', 'bevel-light', 'bevel-shadow',
+  'crate-border', 'crate-bg', 'crate-change', 'crate-label-bg', 'crate-label-fg', 'stack-top',
+  'stack-frame', 'stack-top-light', 'stack-frame-light', 'bar-label', 'crate-value',
+];
+
+function dotReadPalette() {
+  const computed = getComputedStyle(DOT.canvas);
+  const read = role => computed.getPropertyValue('--dot-' + role).trim();
+  for (const role of DOT_COLOR_ROLES) dotColors[role] = read(role);
+  DOT_SPRITE_COLORS.forEach((color, index) => {
+    DOT_PAL[index].b = read('sprite-' + color);
+    DOT_PAL[index].l = read('sprite-' + color + '-light');
+  });
+}
 const ease = p => (p < 0.5 ? 2 * p * p : 1 - Math.pow(-2 * p + 2, 2) / 2);
 
 function dotFit(s, max) {
@@ -439,14 +458,14 @@ function dotFit(s, max) {
 function dotDraw(now) {
   const ctx = DOT.ctx, W = DOT.W, H = DOT.H;
   if (!ctx || !W) return;
-  ctx.fillStyle = DC.sky; ctx.fillRect(0, 0, W, H);
+  ctx.fillStyle = dotColors.sky; ctx.fillRect(0, 0, W, H);
   // 별 배경
-  ctx.fillStyle = DC.sky2;
+  ctx.fillStyle = dotColors['sky-grid'];
   for (let k = 0; k < 40; k++) ctx.fillRect((k * 53) % W, (k * 97) % H, 1, 1);
 
   const v = DOT.view;
   if (!v) {
-    dotText(ctx, 'PRESS RUN', W / 2, H / 2 - 14, DC.txt, { center: true, scale: 2, shadow: '#000' });
+    dotText(ctx, 'PRESS RUN', W / 2, H / 2 - 14, dotColors.text, { center: true, scale: 2, shadow: dotColors.shadow });
     const f = Math.floor(now / 350) % 2;
     dotSprite(ctx, Math.floor(W / 2) - 4, Math.floor(H / 2) + 4 - f, DOT_PAL[0], f);
     DOT.bubble.classList.add('hidden');
@@ -461,18 +480,18 @@ function dotDraw(now) {
   const nm = v.nm;
 
   // HUD
-  ctx.fillStyle = '#151729'; ctx.fillRect(0, 0, W, 11);
-  let hx = dotText(ctx, `LINE ${nm.line}`, 3, 3, DC.hl);
+  ctx.fillStyle = dotColors['hud-bg']; ctx.fillRect(0, 0, W, 11);
+  let hx = dotText(ctx, `LINE ${nm.line}`, 3, 3, dotColors.highlight);
   if (nm.event === 'return') {
     const rv = dotStrip(nm.returnText);
-    hx = dotText(ctx, `  RETURN ${dotFit(rv, 10)}`, hx, 3, '#86efac');
-  } else if (nm.event === 'error') hx = dotText(ctx, '  ERROR!', hx, 3, DC.red);
+    hx = dotText(ctx, `  RETURN ${dotFit(rv, 10)}`, hx, 3, dotColors['hud-return']);
+  } else if (nm.event === 'error') hx = dotText(ctx, '  ERROR!', hx, 3, dotColors['hud-error']);
   else if (v.focus && v.focus.t === 'arr2') {
     const m = [...v.chars.values()].find(c => !c.ghost && c.label);
     const fname = [...DOT.plan.focus.names][0];
-    if (m) hx = dotText(ctx, `  ${fname}[${m.label.split(',')[0]}][${m.label.split(',')[1]}] = ${fname}[${m.ty}][${m.tx}]`, hx, 3, '#93c5fd');
+    if (m) hx = dotText(ctx, `  ${fname}[${m.label.split(',')[0]}][${m.label.split(',')[1]}] = ${fname}[${m.ty}][${m.tx}]`, hx, 3, dotColors['hud-reference']);
   }
-  dotText(ctx, `STEP ${v.i + 1}/${DOT.plan.norms.length}`, W - 3 - dotTextW(`STEP ${v.i + 1}/${DOT.plan.norms.length}`), 3, DC.dim);
+  dotText(ctx, `STEP ${v.i + 1}/${DOT.plan.norms.length}`, W - 3 - dotTextW(`STEP ${v.i + 1}/${DOT.plan.norms.length}`), 3, dotColors.muted);
 
   let anchor = null;
   if (v.focus && v.focus.t === 'arr2') anchor = dotDraw2D(ctx, v, stage, now, p);
@@ -482,7 +501,7 @@ function dotDraw(now) {
   dotDrawStack(ctx, v, { x: W - TW - 2, y: 14, w: TW, h: H - 14 - 22 }, p);
   dotDrawChips(ctx, v, { x: 2, y: H - 19, w: W - 4, h: 17 });
 
-  if (nm.event === 'error') { ctx.fillStyle = 'rgba(239,68,68,.12)'; ctx.fillRect(0, 0, W, H); }
+  if (nm.event === 'error') { ctx.fillStyle = dotColors['error-overlay']; ctx.fillRect(0, 0, W, H); }
 
   // 말풍선 (HTML 로 띄워서 한글도 선명하게)
   const b = DOT.bubble;
@@ -531,27 +550,27 @@ function dotDraw2D(ctx, v, st, now, p) {
       if (r < 0 || c < 0 || r >= nr || c >= nc) continue;
       const x = sx(c), y = sy(r);
       const cell = a.rows[r]?.[c];
-      if (!cell) { ctx.fillStyle = DC.unknown; ctx.fillRect(x, y, T - 1, T - 1); dotText(ctx, '?', x + T / 2, y + T / 2 - 2, '#3c4066', { center: true }); continue; }
+      if (!cell) { ctx.fillStyle = dotColors.unknown; ctx.fillRect(x, y, T - 1, T - 1); dotText(ctx, '?', x + T / 2, y + T / 2 - 2, dotColors['unknown-text'], { center: true }); continue; }
       const key = r + ',' + c;
       const wall = cell.s === '#' || cell.s === 'X' || cell.s === '■';
-      ctx.fillStyle = wall ? DC.wall : (v.trail && v.trail.has(key) ? DC.trail : ((r + c) % 2 ? DC.floor : DC.floor2));
+      ctx.fillStyle = wall ? dotColors.wall : (v.trail && v.trail.has(key) ? dotColors.trail : ((r + c) % 2 ? dotColors.floor : dotColors['floor-alt']));
       ctx.fillRect(x, y, T - 1, T - 1);
-      if (wall) { ctx.fillStyle = DC.wall2; ctx.fillRect(x, y, T - 1, 2); ctx.fillRect(x + Math.floor(T / 2), y + Math.floor(T / 2), 1, Math.floor(T / 2) - 1); }
+      if (wall) { ctx.fillStyle = dotColors['wall-light']; ctx.fillRect(x, y, T - 1, 2); ctx.fillRect(x + Math.floor(T / 2), y + Math.floor(T / 2), 1, Math.floor(T / 2) - 1); }
       if (v.changed.has(key)) {
-        ctx.globalAlpha = 1 - p * 0.55; ctx.fillStyle = DC.hl; ctx.fillRect(x, y, T - 1, T - 1); ctx.globalAlpha = 1;
+        ctx.globalAlpha = 1 - p * 0.55; ctx.fillStyle = dotColors.highlight; ctx.fillRect(x, y, T - 1, T - 1); ctx.globalAlpha = 1;
       }
       if (!wall) {
         const onTop = occupied.has(key);   // 캐릭터가 선 칸은 숫자를 위쪽에
         const tfs = onTop ? 1 : fs;
         const ty = onTop ? y + 2 : y + Math.floor((T - 5 * tfs) / 2);
-        dotText(ctx, dotFit(cell.s, Math.floor((T - 2) / (4 * tfs))), x + Math.floor(T / 2), ty, v.changed.has(key) ? '#1e1b2e' : DC.txt, { center: true, scale: tfs });
+        dotText(ctx, dotFit(cell.s, Math.floor((T - 2) / (4 * tfs))), x + Math.floor(T / 2), ty, v.changed.has(key) ? dotColors.ink : dotColors.text, { center: true, scale: tfs });
       }
     }
   }
   // 행·열 번호
-  ctx.fillStyle = DC.sky; ctx.fillRect(st.x, st.y, st.w, TM - 1); ctx.fillRect(st.x, st.y, LM - 1, st.h);
-  for (let c = Math.max(0, c0); c <= Math.min(nc - 1, c0 + visC + 2); c++) dotText(ctx, c, sx(c) + Math.floor(T / 2), st.y + 1, main && Math.round(main.cx) === c ? DC.hl : DC.dim, { center: true });
-  for (let r = Math.max(0, r0); r <= Math.min(nr - 1, r0 + visR + 2); r++) dotText(ctx, r, st.x + LM - 3 - dotTextW(r), sy(r) + Math.floor(T / 2) - 2, main && Math.round(main.cy) === r ? DC.hl : DC.dim);
+  ctx.fillStyle = dotColors.sky; ctx.fillRect(st.x, st.y, st.w, TM - 1); ctx.fillRect(st.x, st.y, LM - 1, st.h);
+  for (let c = Math.max(0, c0); c <= Math.min(nc - 1, c0 + visC + 2); c++) dotText(ctx, c, sx(c) + Math.floor(T / 2), st.y + 1, main && Math.round(main.cx) === c ? dotColors.highlight : dotColors.muted, { center: true });
+  for (let r = Math.max(0, r0); r <= Math.min(nr - 1, r0 + visR + 2); r++) dotText(ctx, r, st.x + LM - 3 - dotTextW(r), sy(r) + Math.floor(T / 2) - 2, main && Math.round(main.cy) === r ? dotColors.highlight : dotColors.muted);
   ctx.restore();
 
   // 캐릭터
@@ -565,15 +584,15 @@ function dotDraw2D(ctx, v, st, now, p) {
     if (ch.label && ch.ghost) {
       const lw = dotTextW(ch.label);
       const cx = x + Math.round(4.5 * ss);
-      ctx.fillStyle = 'rgba(0,0,0,.65)'; ctx.fillRect(cx - Math.ceil(lw / 2) - 1, y - 7, lw + 2, 7);
-      dotText(ctx, ch.label, cx, y - 6, ch.ghost ? '#c4b5fd' : '#fff', { center: true });
+      ctx.fillStyle = dotColors['label-bg']; ctx.fillRect(cx - Math.ceil(lw / 2) - 1, y - 7, lw + 2, 7);
+      dotText(ctx, ch.label, cx, y - 6, ch.ghost ? dotColors['ghost-text'] : dotColors.white, { center: true });
     }
     if (!ch.ghost) anchor = { x: x + 4 * ss, y: y - 8 };
   });
   ctx.restore();
   // 범위 밖 안내
   if (main && (main.ty < 0 || main.tx < 0 || main.ty >= nr || main.tx >= nc))
-    dotText(ctx, 'OUT OF RANGE', st.x + st.w - 2 - dotTextW('OUT OF RANGE'), st.y + st.h - 7, '#fca5a5');
+    dotText(ctx, 'OUT OF RANGE', st.x + st.w - 2 - dotTextW('OUT OF RANGE'), st.y + st.h - 7, dotColors['range-error']);
   return anchor || { x: st.x + st.w / 2, y: st.y + 20 };
 }
 
@@ -603,27 +622,27 @@ function dotDraw1D(ctx, v, st, now, p) {
 
   ctx.save(); ctx.beginPath(); ctx.rect(st.x, st.y, st.w, st.h); ctx.clip();
   // 바닥
-  ctx.fillStyle = '#2b2f52'; ctx.fillRect(st.x, base + 1, st.w, 2);
+  ctx.fillStyle = dotColors.rail; ctx.fillRect(st.x, base + 1, st.w, 2);
   const moveTo = new Map(v.moves.map(m => [m.to, m.from]));
   for (let k = Math.max(0, Math.floor(v.cam1) - 1); k < Math.min(n, Math.ceil(v.cam1) + vis + 1); k++) {
     const c = items[k];
     let x = sx(k), lift = 0;
-    if (!c) { ctx.fillStyle = DC.unknown; ctx.fillRect(x, base - T + 1, T - 1, T - 1); continue; }
+    if (!c) { ctx.fillStyle = dotColors.unknown; ctx.fillRect(x, base - T + 1, T - 1, T - 1); continue; }
     if (moveTo.has(k) && p < 1) { const from = sx(moveTo.get(k)); x = Math.round(from + (x - from) * p); lift = Math.round(Math.sin(Math.PI * p) * 14); }
     const h = hOf(c), y = base - h + 1 - lift;
     const ch = v.changed.has(String(k));
-    ctx.fillStyle = ch ? DC.hl : (k % 2 ? '#6366f1' : '#7c83f6');
+    ctx.fillStyle = ch ? dotColors.highlight : (k % 2 ? dotColors['bar-odd'] : dotColors['bar-even']);
     ctx.fillRect(x, y, T - 1, h);
-    ctx.fillStyle = 'rgba(255,255,255,.25)'; ctx.fillRect(x, y, T - 1, 1); ctx.fillRect(x, y, 1, h);
-    ctx.fillStyle = 'rgba(0,0,0,.25)'; ctx.fillRect(x + T - 2, y, 1, h);
+    ctx.fillStyle = dotColors['bevel-light']; ctx.fillRect(x, y, T - 1, 1); ctx.fillRect(x, y, 1, h);
+    ctx.fillStyle = dotColors['bevel-shadow']; ctx.fillRect(x + T - 2, y, 1, h);
     const lab = dotFit(c.s, Math.floor((T - 1) / (4 * fs)));
-    if (nums && h < 5 * fs + 4) dotText(ctx, lab, x + Math.floor(T / 2), y - 5 * fs - 2, DC.txt, { center: true, scale: fs });
-    else dotText(ctx, lab, x + Math.floor(T / 2), nums ? y + 2 : y + Math.floor((T - 5 * fs) / 2), ch ? '#1e1b2e' : '#fff', { center: true, scale: fs });
+    if (nums && h < 5 * fs + 4) dotText(ctx, lab, x + Math.floor(T / 2), y - 5 * fs - 2, dotColors.text, { center: true, scale: fs });
+    else dotText(ctx, lab, x + Math.floor(T / 2), nums ? y + 2 : y + Math.floor((T - 5 * fs) / 2), ch ? dotColors.ink : dotColors['bar-label'], { center: true, scale: fs });
   }
   // 인덱스 번호
   for (let k = Math.max(0, Math.floor(v.cam1)); k < Math.min(n, Math.ceil(v.cam1) + vis + 1); k++) {
     const hit = [...v.chars.values()].some(c => c.tx === k);
-    dotText(ctx, k, sx(k) + Math.floor(T / 2), base + 5, hit ? DC.hl : DC.dim, { center: true });
+    dotText(ctx, k, sx(k) + Math.floor(T / 2), base + 5, hit ? dotColors.highlight : dotColors.muted, { center: true });
   }
   // 캐릭터 (같은 칸에 여럿이면 옆으로 비켜 섬)
   const moving = p < 1;
@@ -641,7 +660,7 @@ function dotDraw1D(ctx, v, st, now, p) {
     if (!anchor) anchor = { x: x + 4 * ss, y: base - maxH };
   }
   ctx.restore();
-  if (main && (main.tx < 0 || main.tx >= n)) dotText(ctx, 'OUT OF RANGE', st.x + st.w - 2 - dotTextW('OUT OF RANGE'), st.y + 1, '#fca5a5');
+  if (main && (main.tx < 0 || main.tx >= n)) dotText(ctx, 'OUT OF RANGE', st.x + st.w - 2 - dotTextW('OUT OF RANGE'), st.y + 1, dotColors['range-error']);
   return anchor || { x: st.x + st.w / 2, y: st.y + 20 };
 }
 
@@ -655,14 +674,14 @@ function dotDrawBoxes(ctx, v, st, now, p) {
     const { x, y } = pos(k);
     const val = v.nm.vars.get(n), pv = v.prev ? v.prev.vars.get(n) : null;
     const ch = v.prev && (!pv || pv.s !== val.s);
-    ctx.fillStyle = '#5b3a1e'; ctx.fillRect(x, y, BW, BH);
-    ctx.fillStyle = ch ? DC.hl : '#a0703c'; ctx.fillRect(x + 1, y + 1, BW - 2, BH - 2);
-    ctx.fillStyle = '#5b3a1e'; ctx.fillRect(x, y + 7, BW, 1);
-    ctx.fillStyle = ch ? '#fde68a' : '#c08a4a'; ctx.fillRect(x + 1, y + 1, BW - 2, 6);
-    dotText(ctx, dotFit(n, 11), x + BW / 2, y + 2, '#2b1a0c', { center: true });
-    dotText(ctx, dotFit(val.s, 10), x + BW / 2, y + 13, ch ? '#1e1b2e' : '#fff', { center: true });
+    ctx.fillStyle = dotColors['crate-border']; ctx.fillRect(x, y, BW, BH);
+    ctx.fillStyle = ch ? dotColors.highlight : dotColors['crate-bg']; ctx.fillRect(x + 1, y + 1, BW - 2, BH - 2);
+    ctx.fillStyle = dotColors['crate-border']; ctx.fillRect(x, y + 7, BW, 1);
+    ctx.fillStyle = ch ? dotColors['crate-change'] : dotColors['crate-label-bg']; ctx.fillRect(x + 1, y + 1, BW - 2, 6);
+    dotText(ctx, dotFit(n, 11), x + BW / 2, y + 2, dotColors['crate-label-fg'], { center: true });
+    dotText(ctx, dotFit(val.s, 10), x + BW / 2, y + 13, ch ? dotColors.ink : dotColors['crate-value'], { center: true });
   });
-  if (!names.length) dotText(ctx, 'NO VARIABLES YET', st.x + st.w / 2, st.y + st.h / 2, DC.dim, { center: true });
+  if (!names.length) dotText(ctx, 'NO VARIABLES YET', st.x + st.w / 2, st.y + st.h / 2, dotColors.muted, { center: true });
   const c = v.chars.get('*');
   const moving = p < 1;
   if (!c || !names.length) return { x: st.x + st.w / 2, y: st.y + 20 };
@@ -676,8 +695,8 @@ function dotDrawBoxes(ctx, v, st, now, p) {
 function dotDrawStack(ctx, v, r, p) {
   const fr = DOT.plan.lang === 'py' ? ['MAIN', ...v.nm.frames] : v.nm.frames;
   const fi = DOT.plan.lang === 'py' ? ['', ...v.nm.finfo] : v.nm.finfo;
-  ctx.fillStyle = '#1a1c30'; ctx.fillRect(r.x, r.y, r.w, r.h);
-  dotText(ctx, 'STACK', r.x + r.w / 2, r.y + 2, DC.dim, { center: true });
+  ctx.fillStyle = dotColors.unknown; ctx.fillRect(r.x, r.y, r.w, r.h);
+  dotText(ctx, 'STACK', r.x + r.w / 2, r.y + 2, dotColors.muted, { center: true });
   const BH = 11, maxN = Math.max(1, Math.floor((r.h - 12) / (BH + 1)));
   const show = fr.slice(-maxN), showI = fi.slice(-maxN);
   const bottom = r.y + r.h - 2;
@@ -685,17 +704,17 @@ function dotDrawStack(ctx, v, r, p) {
     const top = k === show.length - 1;
     let y = bottom - (k + 1) * (BH + 1);
     if (top && v.stackGrow && p < 1) y -= Math.round((1 - p) * 30);
-    ctx.fillStyle = top ? '#f59e0b' : '#64748b';
+    ctx.fillStyle = top ? dotColors['stack-top'] : dotColors['stack-frame'];
     ctx.fillRect(r.x + 3, y, r.w - 6, BH);
-    ctx.fillStyle = top ? '#fcd34d' : '#94a3b8'; ctx.fillRect(r.x + 3, y, r.w - 6, 1);
+    ctx.fillStyle = top ? dotColors['stack-top-light'] : dotColors['stack-frame-light']; ctx.fillRect(r.x + 3, y, r.w - 6, 1);
     let label = name.startsWith('new ') ? 'NEW ' + name.slice(4) : name.includes('.') ? name.split('.').pop() : name;
     const fit = Math.floor((r.w - 10) / 4);
     if (showI[k] && (label + ' ' + showI[k]).length <= fit) label += ' ' + showI[k];
-    dotText(ctx, dotFit(label, fit), r.x + r.w / 2, y + 3, top ? '#1e1b2e' : '#fff', { center: true });
+    dotText(ctx, dotFit(label, fit), r.x + r.w / 2, y + 3, top ? dotColors.ink : dotColors.white, { center: true });
   });
-  if (fr.length > maxN) dotText(ctx, `+${fr.length - maxN}`, r.x + r.w / 2, r.y + 9, DC.hl, { center: true });
+  if (fr.length > maxN) dotText(ctx, `+${fr.length - maxN}`, r.x + r.w / 2, r.y + 9, dotColors.highlight, { center: true });
   if (v.stackShrink && p < 1) {
-    ctx.globalAlpha = 1 - p; ctx.fillStyle = '#f59e0b';
+    ctx.globalAlpha = 1 - p; ctx.fillStyle = dotColors['stack-top'];
     ctx.fillRect(r.x + 3, bottom - (show.length + 1) * (BH + 1) - Math.round(p * 16), r.w - 6, BH);
     ctx.globalAlpha = 1;
   }
@@ -703,7 +722,7 @@ function dotDrawStack(ctx, v, r, p) {
 
 /* --- 아래 변수 칩 --- */
 function dotDrawChips(ctx, v, r) {
-  ctx.fillStyle = '#151729'; ctx.fillRect(0, r.y - 2, DOT.W, r.h + 4);
+  ctx.fillStyle = dotColors['hud-bg']; ctx.fillRect(0, r.y - 2, DOT.W, r.h + 4);
   let x = r.x + 2;
   const y = r.y + 5;
   const names = dotScalarNames(v.nm);
@@ -711,10 +730,10 @@ function dotDrawChips(ctx, v, r) {
     const val = v.nm.vars.get(n), pv = v.prev ? v.prev.vars.get(n) : null;
     const txt = `${n}=${dotFit(val.s, 8)}`;
     const w = dotTextW(txt) + 6;
-    if (x + w > r.x + r.w) { dotText(ctx, '…', x, y, DC.dim); break; }
+    if (x + w > r.x + r.w) { dotText(ctx, '…', x, y, dotColors.muted); break; }
     const ch = v.prev && (!pv || pv.s !== val.s);
-    ctx.fillStyle = ch ? DC.hl : '#2b2f52'; ctx.fillRect(x, y - 3, w, 11);
-    dotText(ctx, txt, x + 3, y, ch ? '#1e1b2e' : DC.txt);
+    ctx.fillStyle = ch ? dotColors.highlight : dotColors.rail; ctx.fillRect(x, y - 3, w, 11);
+    dotText(ctx, txt, x + 3, y, ch ? dotColors.ink : dotColors.text);
     x += w + 3;
   }
 }
