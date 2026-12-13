@@ -87,6 +87,49 @@ class JavaHTTPTests(unittest.TestCase):
         self.assertTrue(result['steps'])
         self.assertEqual(result['out'], '42\n')
 
+    def test_forwards_record_range_options(self):
+        expected = {'ok': True, 'steps': [], 'out': ''}
+        cases = (
+            ({'recordFrom': 12}, {'record_from': '12'}),
+            ({'recordFrom': '12'}, {'record_from': '12'}),
+            ({'recordFrom': 'Main.solve'}, {'record_from': 'Main.solve'}),
+            ({'maxSteps': server.MAX_STEPS_LIMIT, 'sampleEvery': 3},
+             {'max_steps': server.MAX_STEPS_LIMIT, 'sample_every': 3}),
+            ({'recordFrom': None, 'maxSteps': None}, None),     # null 은 없는 것과 같음
+        )
+        with patch.object(server, 'trace_java', return_value=expected) as trace:
+            for extra, kwargs in cases:
+                with self.subTest(extra=extra):
+                    body = json.dumps({'code': CODE, 'stdin': '', **extra}).encode('utf-8')
+                    self.assertEqual(self.post(body=body), (200, expected))
+                    if kwargs is None:
+                        trace.assert_called_once_with(CODE, '')
+                    else:
+                        trace.assert_called_once_with(CODE, '', **kwargs)
+                    trace.reset_mock()
+
+    def test_rejects_invalid_record_range_options(self):
+        for extra in (
+            {'recordFrom': 0}, {'recordFrom': -3}, {'recordFrom': True}, {'recordFrom': ''},
+            {'recordFrom': 'a b'}, {'recordFrom': 'x;y'}, {'recordFrom': ['main']}, {'recordFrom': 1.5},
+            {'maxSteps': 0}, {'maxSteps': server.MAX_STEPS_LIMIT + 1}, {'maxSteps': '10'}, {'maxSteps': False},
+            {'sampleEvery': 0}, {'sampleEvery': server.SAMPLE_EVERY_LIMIT + 1}, {'sampleEvery': 2.0},
+        ):
+            with self.subTest(extra=extra):
+                body = json.dumps({'code': CODE, 'stdin': '', **extra}).encode('utf-8')
+                self.assert_rejected(400, body=body)
+
+    @unittest.skipUnless(server.find_tool('java') and server.find_tool('javac'), 'JDK is required')
+    def test_record_from_over_http(self):
+        code = 'class Main {\n  public static void main(String[] args) {\n    int a = 1;\n    int b = a + 1;\n    System.out.println(b);\n  }\n}'
+        body = json.dumps({'code': code, 'stdin': '', 'recordFrom': 4, 'maxSteps': 50}).encode('utf-8')
+        status, result = self.post(body=body)
+        self.assertEqual(status, 200)
+        self.assertTrue(result['ok'], result.get('fatal') or result.get('error'))
+        self.assertEqual(result['steps'][0]['line'], 4)
+        self.assertEqual(result['skipped'], {'recordFrom': '4', 'hit': True, 'executed': -1})
+        self.assertEqual(result['out'], '2\n')
+
     def test_rejects_concurrent_execution_and_reuses_slot(self):
         entered = threading.Event()
         release = threading.Event()

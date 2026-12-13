@@ -19,8 +19,12 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 JAVA_SRC = os.path.join(ROOT, 'java')
 JAVA_BUILD = os.path.join(ROOT, 'java', 'build')
 PORT = int(os.environ.get('PORT', '8765'))
-MAX_STEPS = 1000
+MAX_STEPS = 1000            # 기본 기록 단계 수
+MAX_STEPS_LIMIT = 5000      # 요청 maxSteps 상한
+SAMPLE_EVERY_LIMIT = 10000  # 요청 sampleEvery 상한
+TRACE_WALL_SECONDS = 15     # 추적기 전체 실행 시간 상한 (무한 루프 판정의 최후 기준)
 MAX_REQUEST_BYTES = 1024 * 1024
+_RECORD_FROM = re.compile(r'[0-9]{1,7}|[A-Za-z_$][\w$]{0,99}(?:\.[A-Za-z_$][\w$]{0,99})?')
 _build_lock = threading.Lock()
 _java_slot = threading.Lock()
 
@@ -124,7 +128,33 @@ def find_main_class(code):
     return java_entry_point(code)[0]
 
 
-def trace_java(code, stdin):
+def parse_trace_options(req):
+    """요청의 선택 필드 → trace_java 키워드 인자. 잘못되면 ValueError.
+
+    - recordFrom : 줄 번호(1 이상 정수 또는 숫자 문자열) 또는 메서드 이름("solve", "Main.solve")
+    - maxSteps   : 기록할 단계 수 (1 ~ MAX_STEPS_LIMIT)
+    - sampleEvery: N 단계마다 1개 기록 (1 ~ SAMPLE_EVERY_LIMIT)
+    """
+    opts = {}
+    rf = req.get('recordFrom')
+    if rf is not None:
+        if isinstance(rf, bool) or not isinstance(rf, (int, str)):
+            raise ValueError('recordFrom')
+        rf = str(rf).strip()
+        if not _RECORD_FROM.fullmatch(rf) or (rf.isdigit() and int(rf) < 1):
+            raise ValueError('recordFrom')
+        opts['record_from'] = rf
+    for key, name, limit in (('maxSteps', 'max_steps', MAX_STEPS_LIMIT), ('sampleEvery', 'sample_every', SAMPLE_EVERY_LIMIT)):
+        v = req.get(key)
+        if v is None:
+            continue
+        if isinstance(v, bool) or not isinstance(v, int) or not 1 <= v <= limit:
+            raise ValueError(key)
+        opts[name] = v
+    return opts
+
+
+def trace_java(code, stdin, record_from=None, max_steps=None, sample_every=None):
     java = find_tool('java')
     if not java:
         return {'ok': False, 'fatal': 'java 를 찾을 수 없어요. JDK(17 이상)를 설치해 주세요.'}
@@ -162,17 +192,26 @@ def trace_java(code, stdin):
         stdin_file = os.path.join(work, 'stdin.txt')
         with open(stdin_file, 'w', encoding='utf-8', newline='\n') as f:
             f.write(stdin or '')
-        cmd = [java, '-Dfile.encoding=UTF-8', '-cp', JAVA_BUILD, 'JavaTracer', cls_dir, main_cls, stdin_file, str(MAX_STEPS), JAVA_BUILD]
+        steps = min(max(int(max_steps or MAX_STEPS), 1), MAX_STEPS_LIMIT)
+        every = min(max(int(sample_every or 1), 1), SAMPLE_EVERY_LIMIT)
+        cmd = [java, '-Dfile.encoding=UTF-8', '-cp', JAVA_BUILD, 'JavaTracer', cls_dir, main_cls, stdin_file, str(steps), JAVA_BUILD,
+               record_from or '-', str(every), str(int(TRACE_WALL_SECONDS * 1000))]
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        hard_limit = TRACE_WALL_SECONDS + 45   # 추적기가 스스로 못 멈출 때(JVM 기동·종료 지연 등)만
         try:
-            ob, eb = p.communicate(timeout=60)
+            ob, eb = p.communicate(timeout=hard_limit)
         except subprocess.TimeoutExpired:
             kill_tree(p)
-            return {'ok': False, 'fatal': '실행 시간이 너무 오래 걸려서(60초) 멈췄어요.'}
+            return {'ok': False, 'fatal': f'실행 시간이 너무 오래 걸려서({hard_limit}초) 멈췄어요.'}
         out, err = ob.decode('utf-8', 'replace'), eb.decode('utf-8', 'replace')
         try:
             result = json.loads(out)
             if result['ok'] and not result['steps']:
+                skipped = result.get('skipped')
+                if skipped and not skipped.get('hit'):
+                    result['ok'] = False
+                    result['error'] = {'line': 0, 'msg': f'기록 시작 위치({record_from})에 한 번도 닿지 않았어요.'}
+                    return result
                 return {'ok': False, 'fatal': f'{main_cls}.main(String[]) 실행을 추적하지 못했어요.'}
             return result
         except json.JSONDecodeError:
@@ -242,6 +281,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 raise ValueError('Expected strings for code and stdin')
             code.encode('utf-8')
             stdin.encode('utf-8')
+            opts = parse_trace_options(req)
         except TimeoutError:
             return self._json({'ok': False, 'fatal': '요청 본문 읽기 시간이 초과됐어요.'}, 408)
         except (ValueError, RecursionError):
@@ -249,7 +289,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if not _java_slot.acquire(blocking=False):
             return self._json({'ok': False, 'fatal': '이미 Java 코드가 실행 중이에요.'}, 429)
         try:
-            result = trace_java(code, stdin)
+            # 선택 필드가 없으면 예전과 똑같이 호출
+            result = trace_java(code, stdin, **opts) if opts else trace_java(code, stdin)
         finally:
             _java_slot.release()
         self._json(result)
