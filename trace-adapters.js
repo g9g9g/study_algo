@@ -95,14 +95,29 @@ CodeVisualizer.normalizeTrace = (() => {
         })),
         heap: step.heap.map(heapEntry),
         ...(step.ret == null ? {} : { returnValue: value(step.ret) }),
-        ...(message === undefined ? {} : { message })
+        ...(message === undefined ? {} : { message }),
+        ...(step.seq == null ? {} : { seq: step.seq })
       };
     });
     const trace = { schemaVersion: 1, language, steps, stdout };
+    // 기록 범위: skipped = 시작 위치 전 구간 (executed -1 = 센 적 없음), sampled = N 단계마다 1개 (단계의 seq = 기록 시작 후 몇 번째)
+    const before = raw.skipped ? (raw.skipped.executed < 0 ? null : raw.skipped.executed) : 0;
+    if (raw.skipped) {
+      const hit = !!raw.skipped.hit;
+      trace.recordFrom = { target: String(raw.skipped.recordFrom), hit, skipped: before };
+      if (steps[0] && (!hit || before !== 0)) {
+        steps[0].gapBefore = { skipped: before, reason: 'recordFrom', target: trace.recordFrom.target, hit };
+      }
+    }
+    if (raw.sampled) trace.sampling = { every: raw.sampled.every, seen: raw.sampled.seen };
     if (raw.truncated) {
       const { recorded, executed } = raw.truncated;
       trace.truncation = { recorded, executed: executed < 0 ? null : executed };
-      if (steps[recorded]) steps[recorded].gapBefore = { skipped: executed < 0 ? null : executed - recorded };
+      // 기록을 멈춘 뒤 건너뛴 단계 = 전체 − 시작 전 − 기록 구간에서 지나간 단계 (옵션이 없으면 executed − recorded)
+      const passed = raw.sampled ? raw.sampled.seen : recorded;
+      if (steps[recorded]) {
+        steps[recorded].gapBefore = { skipped: executed < 0 || before == null ? null : executed - before - passed };
+      }
     }
     if (raw.fatal || raw.error) {
       const kind = raw.fatal ? 'fatal' : raw.syntax ? 'syntax' : 'runtime';

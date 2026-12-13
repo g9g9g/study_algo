@@ -545,3 +545,46 @@ html.dark .ct-ret { color: #6ee7b7; }
 html.dark .tl-line { stroke: #818cf8; }
 html.dark .tl-cursor, html.dark .tl-dot { stroke: #f87171; fill: #f87171; }
 html.dark .tl-cursor { fill: none; }
+
+/* =================== 공유 링크 · 알림 (share.js) =================== */
+.sharebtn { white-space: nowrap; }
+.cv-toast { position: fixed; left: 50%; bottom: 24px; z-index: 1000; max-width: min(560px, calc(100vw - 32px)); padding: 10px 16px; border-radius: 10px; background: #1e1b4b; color: #fff; font-size: 13px; line-height: 1.5; box-shadow: 0 8px 24px rgba(0,0,0,.25); opacity: 0; pointer-events: none; transform: translate(-50%, 12px); transition: opacity .2s, transform .2s; }
+.cv-toast.show { opacity: 1; pointer-events: auto; transform: translate(-50%, 0); }
+.cv-toast.ok { border-left: 4px solid #86efac; }
+.cv-toast.warn { border-left: 4px solid #fcd34d; }
+.cv-toast.bad { border-left: 4px solid #fca5a5; }
+.cv-toast .muted { color: #c7c9f5; }
+html.dark .cv-toast { background: #2a2a2e; color: #e5e5e5; border: 1px solid #3a3a40; }
+html.dark .cv-toast .muted { color: #a1a1aa; }
+
+/* =================== 기록 범위 (거터 시작 줄 · 실행 옵션) =================== */
+.runopts { border-bottom: 1px solid var(--line); font-size: 12.5px; background: #fafbfd; }
+.runopts > summary { cursor: pointer; padding: 5px 12px; list-style: none; display: flex; align-items: center; gap: 8px; user-select: none; }
+.runopts > summary::-webkit-details-marker { display: none; }
+.runopts > summary::before { content: '▸'; color: var(--muted); font-size: 11px; }
+.runopts[open] > summary::before { content: '▾'; }
+.runopts .ro-title { font-weight: 600; }
+.runopts .ro-sum { color: var(--muted); }
+.runopts.on .ro-sum { color: #0f766e; font-weight: 600; }
+.runopts .ro-body { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding: 4px 12px 8px; }
+.runopts .ro-field { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.runopts input { font: inherit; font-size: 12.5px; border: 1px solid var(--line); border-radius: 6px; padding: 3px 7px; background: #fff; color: var(--text); }
+.runopts #py-ro-from { width: 150px; font-family: var(--mono); }
+.runopts #py-ro-max, .runopts #py-ro-every { width: 100px; }
+.runopts input.bad { border-color: #dc2626; box-shadow: 0 0 0 2px rgba(220, 38, 38, .15); }
+.runopts #py-ro-reset { padding: 3px 9px; font-size: 12px; }
+.runopts .ro-help { flex-basis: 100%; font-size: 11.5px; }
+.rf-gutter { cursor: pointer; }
+.rf-mark, .rf-ghost { position: absolute; left: 0; z-index: 4; pointer-events: none; text-align: right; padding-right: 8px; font-family: var(--mono); font-size: 13.5px; line-height: 21px; white-space: pre; }
+.rf-mark { background: #0d9488; color: #fff; font-weight: 700; border-radius: 0 10px 10px 0; }
+.rf-mark::before { content: '⏩'; position: absolute; left: 2px; font-size: 9px; }
+.rf-ghost { background: rgba(13, 148, 136, .14); color: #0f766e; border-radius: 0 10px 10px 0; }
+.rf-mark.hidden, .rf-ghost.hidden { display: none; }
+.cl .ln { cursor: pointer; }
+.cl .ln:hover { color: #0f766e; text-decoration: underline; }
+.cl.rf .ln { background: #0d9488; color: #fff; font-weight: 700; border-radius: 0 10px 10px 0; }
+html.dark .runopts { background: #232326; }
+html.dark .runopts input { background: #1e1e1e; border-color: #3a3a40; color: var(--text); }
+html.dark .runopts.on .ro-sum, html.dark .rf-ghost, html.dark .cl .ln:hover { color: #5eead4; }
+html.dark .rf-mark, html.dark .cl.rf .ln { background: #0f766e; color: #fff; }
+html.dark .rf-ghost { background: rgba(45, 212, 191, .16); }

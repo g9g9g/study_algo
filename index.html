@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>코드 시각화 도구</title>
 <script>try { if (localStorage.getItem('cv-theme') === 'dark') document.documentElement.classList.add('dark'); } catch (e) {}</script>
-<link rel="stylesheet" href="style.css?v=28">
+<link rel="stylesheet" href="style.css?v=29">
 </head>
 <body>
 <header class="topbar">
@@ -15,6 +15,7 @@
     <button class="tab" data-tab="sql">🗄️ SQL</button>
   </nav>
   <div class="status" id="status"></div>
+  <button class="themebtn sharebtn" id="share-btn" title="지금 탭의 코드·입력값을 링크로 복사해요">🔗 공유</button>
   <button class="themebtn" id="theme-btn" title="라이트 / 다크 테마 바꾸기">🌙 다크</button>
 </header>
 
@@ -32,6 +33,17 @@
             <button id="py-run" class="primary">▶ 시각화 실행 <kbd>Ctrl+Enter</kbd></button>
             <button id="py-stop" class="danger hidden" title="실행 멈추기">■ 중지 <kbd>Esc</kbd></button>
           </div>
+          <details class="runopts" id="py-runopts">
+            <summary title="긴 실행에서 필요한 구간만 기록해요"><span class="ro-title">⏩ 기록 범위</span> <span class="ro-sum" id="py-ro-sum">처음부터 모두 기록</span></summary>
+            <div class="ro-body">
+              <label class="ro-field">기록 시작 <input id="py-ro-from" list="py-ro-fns" placeholder="줄 번호 · 함수 이름" spellcheck="false" autocomplete="off"></label>
+              <datalist id="py-ro-fns"></datalist>
+              <label class="ro-field">기록 단계 수 <input id="py-ro-max" type="number" min="1" max="5000" step="1" inputmode="numeric"></label>
+              <label class="ro-field">샘플링 <input id="py-ro-every" type="number" min="1" max="10000" step="1" inputmode="numeric" placeholder="1"> 단계마다 1개</label>
+              <button type="button" id="py-ro-reset" title="기록 범위 옵션 모두 지우기">초기화</button>
+              <div class="ro-help muted">줄 번호 칸을 클릭해도 시작 줄을 정할 수 있어요(다시 누르면 해제) · 시작 전 구간은 화면 기록 없이 빠르게 실행해요</div>
+            </div>
+          </details>
           <div class="editor" id="py-editor-wrap">
             <div class="gutter" id="py-gutter"></div>
             <textarea id="py-code" spellcheck="false" autocomplete="off"></textarea>
@@ -41,7 +53,7 @@
           <div class="legend hidden" id="py-legend">
             <span class="lg lg-prev"></span>방금 실행한 줄
             <span class="lg lg-next"></span>다음에 실행할 줄
-            <span class="muted">· 줄을 클릭하면 그 줄이 실행되는 단계로 이동</span>
+            <span class="muted">· 줄을 클릭하면 그 줄이 실행되는 단계로 이동 · 줄 번호를 클릭하면 다음 실행의 기록 시작 줄</span>
           </div>
         </div>
         <div class="panel">
@@ -153,27 +165,30 @@
   </section>
 </main>
 
-<script src="https://cdn.jsdelivr.net/pyodide/v0.27.2/full/pyodide.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/sql-wasm.js"></script>
+<!-- vendor/vendor.js: tools/fetch_vendor.py 로 엔진을 받아 두면 생기는 파일. 없으면 Pyodide·sql.js 는 CDN 에서 (assets.js 가 필요할 때 받아요) -->
+<script src="vendor/vendor.js"></script>
 <script src="common.js?v=26"></script>
-<script src="cinterp.js?v=26"></script>
+<script src="assets.js?v=2"></script>
+<script src="persist.js?v=2"></script>
+<script src="cinterp.js?v=29"></script>
 <script src="cview.js?v=28"></script>
-<script src="javaclient.js?v=27"></script>
-<script src="python-tracer.js?v=28"></script>
-<script src="runner.js?v=27"></script>
+<script src="javaclient.js?v=29"></script>
+<script src="python-tracer.js?v=29"></script>
+<script src="runner.js?v=29"></script>
 <script src="trace-model.js?v=27"></script>
-<script src="trace-adapters.js?v=27"></script>
+<script src="trace-adapters.js?v=29"></script>
 <script src="trace-memory-view.js?v=27"></script>
 <script src="trace-visual-model.js?v=28"></script>
 <script src="trace-visual-layout.js?v=27"></script>
 <script src="trace-history-model.js?v=28"></script>
 <script src="trace-visual-view.js?v=28"></script>
 <script src="trace-history-view.js?v=28"></script>
-<script src="trace-player.js?v=28"></script>
-<script src="trace-editor.js?v=27"></script>
-<script src="trace-runner-ui.js?v=27"></script>
+<script src="trace-player.js?v=29"></script>
+<script src="trace-editor.js?v=29"></script>
+<script src="trace-runner-ui.js?v=29"></script>
 <script src="dotview.js?v=27"></script>
 <script src="py.js?v=27"></script>
-<script src="sqlviz.js?v=26"></script>
+<script src="sqlviz.js?v=29"></script>
+<script src="share.js?v=2"></script>
 </body>
 </html>

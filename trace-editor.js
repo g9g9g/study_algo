@@ -3,7 +3,8 @@
 CodeVisualizer.createEditor = ({ onRun, onEdit, onLanguageChange }) => {
   let language = 'py';
   let pyEditor;
-  const saved = {};
+  const persist = CodeVisualizer.persist || null;   // 자동 저장 (persist.js)
+  const saved = persist ? persist.drafts() : {};
 
   const PY_KW = new Set('False None True and as assert break class continue def del elif else except finally for from global if import in is lambda nonlocal not or pass raise return try while with yield'.split(' '));
   const PY_BI = new Set('print range len input int str float list dict set tuple map sorted sum min max abs enumerate zip append pop popleft deque self'.split(' '));
@@ -310,6 +311,7 @@ CodeVisualizer.createEditor = ({ onRun, onEdit, onLanguageChange }) => {
 
   function pySetLang(lang) {
     if (lang === language) return;
+    if (persist) persist.flush();   // 바꾸기 전 언어의 코드를 바로 저장
     try { localStorage.setItem('cv-lang', lang); } catch (e) {}
     saved[language] = { code: $('#py-code').value, stdin: $('#py-stdin').value };
     language = lang;
@@ -321,6 +323,7 @@ CodeVisualizer.createEditor = ({ onRun, onEdit, onLanguageChange }) => {
     $('#py-out').textContent = '';
     pySnipHint(null);
     progUpdateLabel();
+    rangeSync();   // 기록 범위는 언어별로 따로
     const hint = {
       py: 'Python 코드는 브라우저 속 Python 엔진(Pyodide)에서 실제로 실행돼요.',
       c: 'C 코드는 브라우저 안의 교육용 C 인터프리터로 실행돼요. 변수 주소와 포인터 화살표까지 보여줘요.',
@@ -330,15 +333,140 @@ CodeVisualizer.createEditor = ({ onRun, onEdit, onLanguageChange }) => {
     onLanguageChange(lang);
   }
 
+  /* ---------- 기록 범위: 거터(줄 번호) 클릭 = '여기부터 기록' 시작 줄, 옵션 입력칸 ----------
+   * 코드 영역 클릭은 지금처럼 편집, 재생 화면의 줄 클릭은 단계 이동 — 줄 번호 칸만 시작 줄 지정/해제.
+   * 값은 언어별로 따로 기억한다 (localStorage 'cv-record-range'). 실행할 때 runner 가 recordRange.read 로 읽어 간다 */
+  const RANGE_KEY = 'cv-record-range';
+  const rangeByLang = (() => { try { return JSON.parse(localStorage.getItem(RANGE_KEY)) || {}; } catch (e) { return {}; } })();
+  const range = () => {
+    const r = rangeByLang[language] || (rangeByLang[language] = {});
+    for (const k of ['recordFrom', 'maxSteps', 'sampleEvery']) if (r[k] == null) r[k] = '';
+    return r;
+  };
+  let rfMark = null, rfGhost = null;
+
+  function rangeLine() {
+    const v = String(range().recordFrom).trim();
+    return /^\d+$/.test(v) && +v > 0 ? +v : null;
+  }
+
+  function rangeSave() {
+    try { localStorage.setItem(RANGE_KEY, JSON.stringify(rangeByLang)); } catch (e) {}
+  }
+
+  function rangeSet(key, value) {
+    range()[key] = value == null ? '' : String(value);
+    rangeSave();
+    rangeSync();
+  }
+
+  function rangeToggleLine(line) {
+    rangeSet('recordFrom', rangeLine() === line ? '' : line);
+  }
+
+  /** 코드 속 함수 이름 (기록 시작 입력칸의 자동완성 후보) */
+  function rangeFunctionNames(code) {
+    const re = language === 'py' ? /^[ \t]*def\s+([A-Za-z_]\w*)/gm
+      : language === 'c' ? /^[ \t]*(?:[A-Za-z_][\w\s\*]*?[\s\*])([A-Za-z_]\w*)\s*\([^;{}]*\)\s*\{/gm
+      : /\b(?:static|public|private|protected|final|synchronized|void|int|long|double|boolean|char|String|[A-Z]\w*(?:<[^>]*>)?(?:\[\])*)\s+([A-Za-z_$][\w$]*)\s*\([^;{}]*\)\s*(?:throws[^{]*)?\{/g;
+    const names = new Set();
+    for (const m of code.matchAll(re)) if (!/^(if|for|while|switch|catch|return|new|else)$/.test(m[1])) names.add(m[1]);
+    return [...names];
+  }
+
+  /** 상태 → 입력칸 · 요약 · 거터 표시 · 재생 화면 표시 */
+  function rangeSync() {
+    const r = range(), box = $('#py-runopts');
+    if (!box) return;
+    const fields = { recordFrom: '#py-ro-from', maxSteps: '#py-ro-max', sampleEvery: '#py-ro-every' };
+    for (const [key, sel] of Object.entries(fields)) {
+      const el = $(sel);
+      if (document.activeElement !== el && el.value !== r[key]) el.value = r[key];
+    }
+    const RR = CodeVisualizer.recordRange;
+    $('#py-ro-max').placeholder = '기본 ' + RR.DEFAULT_STEPS[language];
+    const checked = RR.normalize(r);
+    for (const [key, sel] of Object.entries(fields)) $(sel).classList.toggle('bad', checked.field === key);
+    const text = checked.error ? '⚠ 설정을 확인해 주세요' : RR.describe(checked.options);
+    $('#py-ro-sum').textContent = text || '처음부터 모두 기록';
+    box.classList.toggle('on', !!text);
+    rangeMark();
+    document.dispatchEvent(new CustomEvent('cv-record-from'));
+  }
+
+  /** 거터 위 표시: 시작 줄(rfMark) · 마우스가 올라간 줄(rfGhost) */
+  function rangePlace(el, line) {
+    const gutter = $('#py-gutter');
+    const lh = parseFloat(getComputedStyle(gutter).lineHeight) || 21;
+    const top = 10 + (line - 1) * lh - gutter.scrollTop;
+    const lines = $('#py-code').value.split('\n').length;
+    const visible = line >= 1 && line <= lines && top > -lh / 2 && top < gutter.clientHeight - lh / 2;
+    el.classList.toggle('hidden', !visible);
+    if (!visible) return;
+    el.style.top = top + 'px';
+    el.style.height = lh + 'px';
+    el.style.width = gutter.offsetWidth + 'px';
+    el.textContent = line;
+  }
+
+  function rangeMark() {
+    if (!rfMark) return;
+    const line = rangeLine();
+    if (line) rangePlace(rfMark, line); else rfMark.classList.add('hidden');
+  }
+
+  function rangeInit() {
+    const gutter = $('#py-gutter'), ta = $('#py-code'), wrap = $('#py-editor-wrap');
+    if (!$('#py-runopts')) return;
+    rfMark = document.createElement('div');
+    rfMark.className = 'rf-mark hidden';
+    rfMark.title = '여기부터 기록 (줄 번호를 다시 누르면 해제)';
+    rfGhost = document.createElement('div');
+    rfGhost.className = 'rf-ghost hidden';
+    wrap.append(rfGhost, rfMark);
+    gutter.classList.add('rf-gutter');
+    gutter.title = '줄 번호 클릭: 이 줄부터 기록 (다시 누르면 해제)';
+    const lineAt = e => {
+      const lh = parseFloat(getComputedStyle(gutter).lineHeight) || 21;
+      return Math.floor((e.clientY - gutter.getBoundingClientRect().top - 10 + gutter.scrollTop) / lh) + 1;
+    };
+    gutter.addEventListener('click', e => {
+      const line = lineAt(e);
+      if (line >= 1 && line <= ta.value.split('\n').length) rangeToggleLine(line);
+    });
+    gutter.addEventListener('mousemove', e => rangePlace(rfGhost, lineAt(e)));
+    gutter.addEventListener('mouseleave', () => rfGhost.classList.add('hidden'));
+    ta.addEventListener('scroll', () => { rangeMark(); rfGhost.classList.add('hidden'); });
+    ta.addEventListener('input', rangeMark);
+    window.addEventListener('resize', rangeMark);
+    const fields = { recordFrom: '#py-ro-from', maxSteps: '#py-ro-max', sampleEvery: '#py-ro-every' };
+    for (const [key, sel] of Object.entries(fields)) {
+      $(sel).addEventListener('input', e => rangeSet(key, e.target.value.trim()));
+      $(sel).addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); onRun(); } });
+    }
+    $('#py-ro-from').addEventListener('focus', () => {
+      $('#py-ro-fns').innerHTML = rangeFunctionNames(ta.value).map(n => `<option value="${esc(n)}"></option>`).join('');
+    });
+    $('#py-ro-reset').addEventListener('click', () => {
+      rangeByLang[language] = {};
+      rangeSave();
+      rangeSync();
+    });
+    $('#py-runopts').addEventListener('toggle', rangeMark);
+    CodeVisualizer.recordRange.bind({ provider: lang => rangeByLang[lang] || {}, line: rangeLine, toggleLine: rangeToggleLine });
+    rangeSync();
+  }
+
   function init() {
     pyEditor = makeEditor($('#py-code'), $('#py-gutter'), { onRun, autoIndent: () => LANG[language].indentRe, snippets: () => SNIPPETS[language], onHint: pySnipHint, complete: acProvider,
       rainbow: { lang: () => language, kw: () => ({ py: PY_KW, c: C_KW, java: JAVA_KW })[language], bi: () => (language === 'py' ? PY_BI : CLIKE_BI) } });
-    { const set0 = pyEditor.set; pyEditor.set = v => { set0(v); progUpdateLabel(); }; }
+    { const set0 = pyEditor.set; pyEditor.set = v => { set0(v); progUpdateLabel(); if (persist) persist.changed(); }; }
     $('#py-code').addEventListener('input', progUpdateLabel);
     pySnipHint(null);
     const sel = $('#py-example');
     pyFillExamples();
     $('#code-lang').addEventListener('change', e => pySetLang(e.target.value));
+    rangeInit();
     sel.addEventListener('change', () => {
       if (sel.value === '') return;
       const ex = LANG[language].examples[+sel.value];
@@ -346,8 +474,10 @@ CodeVisualizer.createEditor = ({ onRun, onEdit, onLanguageChange }) => {
       pyEditor.set(ex.code);
       $('#py-stdin').value = ex.stdin;
       sel.value = '';
+      if (rangeLine()) rangeSet('recordFrom', '');   // 다른 코드의 줄 번호는 의미가 없으니 해제
     });
-    pyEditor.set(LANG.py.examples[0].code);
+    pyEditor.set((saved.py || LANG.py.examples[0]).code);
+    if (saved.py) $('#py-stdin').value = saved.py.stdin;
     // 처음 언어: 지난번에 쓰던 언어, 없으면 Java
     { let l0 = 'java'; try { l0 = localStorage.getItem('cv-lang') || 'java'; } catch (e) {}
       if (!LANG[l0]) l0 = 'java';
@@ -369,5 +499,16 @@ CodeVisualizer.createEditor = ({ onRun, onEdit, onLanguageChange }) => {
     return rbTokenize(code, lang, keywords, lang === 'py' ? PY_BI : CLIKE_BI).html;
   }
 
-  return { init, readInput, highlight, language: () => language };
+  /* 자동 저장 · 공유 링크용 (persist.js · share.js) */
+  const getState = () => ({ lang: language, code: $('#py-code').value, stdin: $('#py-stdin').value });
+  function setState({ lang, code, stdin }) {
+    if (LANG[lang] && lang !== language) { $('#code-lang').value = lang; pySetLang(lang); }
+    onEdit();
+    pyEditor.set(code);
+    $('#py-stdin').value = stdin;
+  }
+
+  const api = { init, readInput, highlight, language: () => language, getState, setState };
+  CodeVisualizer.editorApi = api;
+  return api;
 };

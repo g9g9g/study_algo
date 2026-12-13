@@ -665,8 +665,20 @@ function cinterpFactory() {
   }
 
   class Machine {
-    constructor(prog, stdin, maxSteps) {
+    constructor(prog, stdin, maxSteps, opts = {}) {
       this.prog = prog;
+      // 기록 범위 (Java /api/java 와 같은 뜻): recordFrom = 줄 번호 또는 함수 이름에 처음 닿을 때부터 기록,
+      // sampleEvery = 기록 중 N 단계마다 1개만 남김. 옵션이 없으면 예전과 똑같이 동작한다
+      const rf = opts.recordFrom == null ? null : String(opts.recordFrom).trim();
+      this.recordFrom = rf || null;
+      this.recLine = this.recordFrom && /^\d+$/.test(this.recordFrom) ? +this.recordFrom : null;
+      this.recName = this.recordFrom && this.recLine == null ? this.recordFrom.split('.').pop() : null;
+      this.pre = !!this.recordFrom;   // 아직 기록 시작 위치에 못 닿음 (스냅샷 없이 실행만)
+      this.recHit = false;
+      this.preCount = 0;              // 기록 전에 지나간 단계 수
+      this.sampleEvery = Math.max(1, Math.floor(+opts.sampleEvery) || 1);
+      this.seen = 0;                  // 기록 중 지나간 단계 수 (표본 기록의 seq)
+      this.truncRecorded = 0;
       this.stdin = stdin || '';
       this.inB = Uint8Array.from(utf8(this.stdin));   // stdin 은 바이트 단위로 읽는다 (getchar 가 한글도 1바이트씩)
       this.inPos = 0;
@@ -968,14 +980,40 @@ function cinterpFactory() {
     record(line, event = 'line', ret = null) {
       this.curLine = line;
       this.executed++;
-      if (this.steps.length >= this.maxSteps) {
+      if (this.pre) {
+        if (this.recLine != null && event === 'line' && line === this.recLine) {
+          this.pre = false;
+          this.recHit = true;
+        } else {
+          // 기록 전: 세기만 한다. 시작 위치에 끝내 못 닿으면 main 이 끝나는 순간만 남긴다
+          if (event === 'return' && this.frames.length === 1) { this.steps.push(this.snapshot(line, event, ret)); return; }
+          this.preCount++;
+          if ((this.executed & 1023) === 0 && Date.now() - this.t0 > 8000) throw new StepLimit();
+          return;
+        }
+      }
+      if (this.truncated || this.steps.length >= this.maxSteps) {
         // 기록은 멈추고 프로그램은 끝까지 실행 (대신 시간 제한)
+        if (!this.truncated) this.truncRecorded = this.steps.length;
         this.truncated = true;
         if ((this.executed & 1023) === 0 && Date.now() - this.t0 > 8000) throw new StepLimit();
         // main 이 끝나는 순간의 상태는 하나 더 남긴다
         if (event === 'return' && this.frames.length === 1) this.steps.push(this.snapshot(line, event, ret));
         return;
       }
+      if (this.sampleEvery > 1) {
+        this.seen++;
+        // 표본 기록이어도 main 이 끝나는 순간은 항상 남긴다
+        if ((this.seen - 1) % this.sampleEvery !== 0 && !(event === 'return' && this.frames.length === 1)) {
+          if ((this.executed & 1023) === 0 && Date.now() - this.t0 > 8000) throw new StepLimit();
+          return;
+        }
+        const snap = this.snapshot(line, event, ret);
+        snap.seq = this.seen;
+        this.steps.push(snap);
+        return;
+      }
+      this.seen++;
       this.steps.push(this.snapshot(line, event, ret));
     }
     fmtScalar(t, v) {
@@ -1384,6 +1422,7 @@ function cinterpFactory() {
       if (this.frames.length >= 300) throw new CError('재귀 호출이 너무 깊어요 (스택 오버플로)', line);
       const f = { name: fn.name, fid: ++this.fidSeq, scopes: [new Map()], spStack: [], order: [], sp0: this.sp };
       this.frames.push(f);
+      if (this.pre && this.recName === fn.name) { this.pre = false; this.recHit = true; }
       fn.params.forEach((p, i) => {
         const v = this.declareVar(f, p.name || `(인자${i + 1})`, p.type, false);
         if (p.type.k === 'struct') this.copyMem(v.addr, args[i].addr, p.type.size);
@@ -1730,7 +1769,7 @@ function cinterpFactory() {
   };
 
   /* ---------------- 진입점 ---------------- */
-  function trace(code, stdin, maxSteps) {
+  function trace(code, stdin, maxSteps, opts = {}) {
     let prog;
     try {
       const pp = preprocess(code);
@@ -1741,12 +1780,13 @@ function cinterpFactory() {
       if (e instanceof CError) return { ok: false, syntax: true, error: { line: e.line, msg: e.message }, steps: [], out: '' };
       return { ok: false, syntax: true, error: { line: 0, msg: '해석 중 내부 오류: ' + e.message }, steps: [], out: '' };
     }
-    const m = new Machine(prog, stdin, maxSteps);
+    const m = new Machine(prog, stdin, maxSteps, opts || {});
     let error = null;
     try { m.run(); }
     catch (e) {
       if (e instanceof ExitSig) error = null;
-      else if (e instanceof StepLimit) error = { msg: `실행 시간이 8초를 넘어서 멈췄어요. 무한 루프이거나 반복이 너무 많아요 (처음 ${maxSteps}단계까지는 기록돼 있어요).`, line: m.curLine };
+      else if (e instanceof StepLimit && m.pre) error = { msg: `실행 시간이 8초를 넘어서 멈췄어요. 기록 시작 위치(${m.recordFrom})에 닿기 전이라 기록된 단계가 없어요.`, line: m.curLine };
+      else if (e instanceof StepLimit) error = { msg: `실행 시간이 8초를 넘어서 멈췄어요. 무한 루프이거나 반복이 너무 많아요 (처음 ${m.recordFrom || m.sampleEvery > 1 ? m.truncRecorded || m.steps.length : maxSteps}단계까지는 기록돼 있어요).`, line: m.curLine };
       else if (e instanceof CError) error = { msg: e.message, line: e.line || m.curLine };
       else error = { msg: '인터프리터 내부 오류: ' + (e && e.message), line: m.curLine };
       if (error && !(e instanceof StepLimit)) {
@@ -1754,7 +1794,11 @@ function cinterpFactory() {
       }
     }
     m.outStr += m.decoder.decode();
-    return { ok: !error, error, steps: m.steps, out: m.outStr, truncated: m.truncated ? { recorded: m.maxSteps, executed: m.executed } : null };
+    const res = { ok: !error, error, steps: m.steps, out: m.outStr, truncated: m.truncated ? { recorded: m.truncRecorded, executed: m.executed } : null };
+    // Java(/api/java) 와 같은 모양. executed = 기록 전에 지나간 단계 수 (C 는 정확히 센다)
+    if (m.recordFrom) res.skipped = { recordFrom: m.recordFrom, hit: m.recHit, executed: m.preCount };
+    if (m.sampleEvery > 1) res.sampled = { every: m.sampleEvery, seen: m.seen };
+    return res;
   }
 
   return { trace, hex };

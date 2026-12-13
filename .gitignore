@@ -1,3 +1,5 @@
 __pycache__/
 *.pyc
 *.class
+# tools/fetch_vendor.py 로 받는 오프라인 엔진 파일 (저장소에 올리지 않음)
+vendor/

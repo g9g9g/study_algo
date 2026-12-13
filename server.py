@@ -221,11 +221,18 @@ def trace_java(code, stdin, record_from=None, max_steps=None, sample_every=None)
 
 
 class Handler(http.server.SimpleHTTPRequestHandler):
+    # Windows 레지스트리 MIME 설정에 휘둘리지 않게 (wasm 은 application/wasm 이어야 바로 컴파일된다)
+    extensions_map = {**http.server.SimpleHTTPRequestHandler.extensions_map,
+                      '.wasm': 'application/wasm', '.js': 'text/javascript', '.mjs': 'text/javascript',
+                      '.json': 'application/json', '.zip': 'application/zip'}
+
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=ROOT, **kw)
 
     def end_headers(self):
-        self.send_header('Cache-Control', 'no-store')
+        # vendor/<엔진>/ (tools/fetch_vendor.py 로 받은 엔진 파일, 버전별로 고정) 은 캐시해도 된다. vendor.js 는 제외
+        vendor = self.command in ('GET', 'HEAD') and re.match(r'/vendor/[^/?]+/', self.path) is not None
+        self.send_header('Cache-Control', 'max-age=86400' if vendor else 'no-store')
         super().end_headers()
 
     def log_message(self, fmt, *args):

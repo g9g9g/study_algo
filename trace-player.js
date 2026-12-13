@@ -10,7 +10,15 @@ CodeVisualizer.player = (() => {
     const label = name => name.startsWith('new ') ? '<b>' + esc(name.slice(4)) + '</b> 생성자'
       : '함수 <b>' + esc(name) + '()</b>';
     let html = '';
-    if (step.gapBefore) {
+    if (step.gapBefore?.reason === 'recordFrom') {
+      const { skipped, target, hit } = step.gapBefore;
+      const where = '<b>' + esc(placeName(target)) + '</b>';
+      html += hit
+        ? '<span class="gapnote">⏩ ' + (skipped == null ? '' : '건너뜀 ' + skipped.toLocaleString() + '단계 · ') +
+          '기록 시작 위치(' + where + ')까지는 기록 없이 빠르게 실행했어요. 여기부터 기록이에요.</span><br>'
+        : '<span class="gapnote">⏩ 기록 시작 위치(' + where + ')에 한 번도 닿지 않았어요' +
+          (skipped == null ? '' : ' (건너뜀 ' + skipped.toLocaleString() + '단계)') + '. 프로그램이 끝난 상태만 보여요.</span><br>';
+    } else if (step.gapBefore) {
       const { skipped } = step.gapBefore;
       const count = skipped > 0 ? '중간 ' + skipped.toLocaleString() + '단계는' : '나머지는';
       html += '<span class="gapnote">⏩ 단계가 많아서 ' + count +
@@ -49,7 +57,35 @@ CodeVisualizer.player = (() => {
     return index === trace.steps.length - 1 ? trace.stdout : trace.stdout.slice(0, trace.steps[index].stdoutEnd);
   }
 
-  return { describe, output };
+  /** "12" → "12번 줄", "solve" → "solve()" */
+  function placeName(target) {
+    return /^\d+$/.test(String(target)) ? target + '번 줄' : target + '()';
+  }
+
+  /** 단계 번호 표시. 표본 기록(seq)이면 실제 실행에서 몇 번째 단계인지도 */
+  function stepLabel(trace, index) {
+    const step = trace.steps[index];
+    let text = (index + 1) + ' / ' + trace.steps.length;
+    if (step.seq != null) {
+      const before = trace.recordFrom ? trace.recordFrom.skipped : 0;
+      text += before == null ? ' · 기록 시작 후 ' + step.seq.toLocaleString() + '번째'
+        : ' · 전체 ' + (before + step.seq).toLocaleString() + '번째';
+    }
+    return text;
+  }
+
+  /** 상태 표시줄에 붙일 기록 범위 설명 ('' = 옵션 없음) */
+  function rangeNote(trace) {
+    const parts = [];
+    if (trace.recordFrom) {
+      parts.push(trace.recordFrom.hit ? placeName(trace.recordFrom.target) + '부터 기록'
+        : placeName(trace.recordFrom.target) + '에 닿지 않음');
+    }
+    if (trace.sampling) parts.push(trace.sampling.every + '단계마다 1개');
+    return parts.join(' · ');
+  }
+
+  return { describe, output, stepLabel, rangeNote, placeName };
 })();
 
 CodeVisualizer.createPlayer = dot => {
@@ -70,6 +106,15 @@ CodeVisualizer.createPlayer = dot => {
     $('#py-codeview').innerHTML = codeLines.map((l, i) =>
       `<div class="cl" data-line="${i + 1}"><span class="ln">${i + 1}</span><span class="mk"></span><span class="src">${hlLines[i] || ' '}</span></div>`).join('');
     $$('#py-codeview .cl').forEach(el => el.addEventListener('click', () => pyJumpToLine(+el.dataset.line)));
+    // 줄 번호(.ln)를 누르면 단계 이동 대신 다음 실행의 '여기부터 기록' 시작 줄 지정/해제 (에디터 거터와 같은 동작)
+    $$('#py-codeview .cl .ln').forEach(el => {
+      el.title = '클릭: 다음 실행은 이 줄부터 기록 (다시 누르면 해제)';
+      el.addEventListener('click', event => {
+        event.stopPropagation();
+        CodeVisualizer.recordRange?.toggleLine(+el.parentNode.dataset.line);
+      });
+    });
+    markRecordLine();
     $('#py-slider').max = steps.length - 1;
     // 자료구조 패널: 실행마다 새 세션, 패널에서 단계로 이동할 때도 같은 pyGo 경로를 쓴다
     CodeVisualizer.visual?.attach(trace, { goTo: i => { pyStop(); pyGo(i); } });
@@ -99,8 +144,15 @@ CodeVisualizer.createPlayer = dot => {
     const count = tr ? '처음 ' + tr.recorded + '단계 기록 · ' +
       (tr.executed == null ? '나머지는 기록 없이 실행' : '총 ' + tr.executed.toLocaleString() + '단계 실행')
       : result.steps.length + '단계 기록';
-    setStatus(error ? '오류로 중단 · ' + count : '완료 · ' + count, error ? 'bad' : 'ok');
+    const range = CodeVisualizer.player.rangeNote(result);
+    setStatus((error ? '오류로 중단 · ' : '완료 · ') + count + (range ? ' · ' + range : ''), error ? 'bad' : 'ok');
     return true;
+  }
+
+  /** 재생 화면 줄 번호에 '여기부터 기록' 표시 (에디터에서 지정한 줄) */
+  function markRecordLine() {
+    const line = CodeVisualizer.recordRange?.line();
+    $$('#py-codeview .cl').forEach(el => el.classList.toggle('rf', +el.dataset.line === line));
   }
 
   function pyJumpToLine(line) {
@@ -152,7 +204,7 @@ CodeVisualizer.createPlayer = dot => {
     if (curEl) { curEl.classList.add(cls); curEl.scrollIntoView({ block: 'nearest' }); }
 
     $('#py-slider').value = i;
-    $('#py-stepno').textContent = `${i + 1} / ${steps.length}`;
+    $('#py-stepno').textContent = CodeVisualizer.player.stepLabel(trace, i);
     $('#py-stepdesc').innerHTML = CodeVisualizer.player.describe(st, prev, codeLines, trace.language);
     const outEl = $('#py-out');
     outEl.textContent = CodeVisualizer.player.output(trace, i);
@@ -192,6 +244,7 @@ CodeVisualizer.createPlayer = dot => {
     $('#py-edit').addEventListener('click', pyShowEditor);
     $$('#py-player [data-act]').forEach(button => button.addEventListener('click', () => pyAct(button.dataset.act)));
     $('#py-slider').addEventListener('input', e => { pyStop(); pyGo(+e.target.value); });
+    document.addEventListener('cv-record-from', markRecordLine);
     window.addEventListener('resize', () => {
       if (viewing && currentTab === 'py' && !dot.isActive()) CodeVisualizer.memory.drawArrows($('#py-viz'));
     });

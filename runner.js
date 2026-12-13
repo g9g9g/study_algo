@@ -11,7 +11,8 @@
  *  - 단계(step) 데이터는 엔진이 만든 그대로 넘긴다 (형식 변경 없음)
  * ===================================================================== */
 
-const PYODIDE_INDEX = 'https://cdn.jsdelivr.net/pyodide/v0.27.2/full/';
+// vendor/ 에 받아 둔 Pyodide 가 있으면 그 절대 주소, 없으면 CDN (assets.js — 블롭 워커에도 그대로 넘긴다)
+const PYODIDE_INDEX = typeof CvAssets !== 'undefined' ? CvAssets.pyodideBase() : 'https://cdn.jsdelivr.net/pyodide/v0.27.2/full/';
 const RUN_HARD_LIMIT_MS = 15000;   // 엔진 자체 제한(8초)이 못 잡는 경우(파이썬 C 수준 긴 호출 등) 강제 종료
 const WORKER_HELLO_MS = 5000;      // 워커가 이 시간 안에 시작 신호를 안 보내면 못 쓰는 것으로 보고 메인 스레드로
 
@@ -46,14 +47,14 @@ function cvWorkerMain(PY_TRACER_SRC, PYODIDE_URL) {
       let res;
       if (m.lang === 'c') {
         postMessage({ type: 'started', id: m.id });
-        res = CInterp.trace(m.code, m.stdin, m.maxSteps);
+        res = CInterp.trace(m.code, m.stdin, m.maxSteps, m.opts || {});
       } else {
         let py;
         try { py = await loadPy(); } catch (e) { postMessage({ type: 'result', id: m.id, engineError: errMsg(e) }); return; }
         postMessage({ type: 'pyready' });
         postMessage({ type: 'started', id: m.id });
         const fn = py.globals.get('run_trace');
-        try { res = JSON.parse(fn(m.code, m.stdin, m.maxSteps)); }
+        try { res = JSON.parse(fn(m.code, m.stdin, m.maxSteps, m.opts?.recordFrom ?? null, m.opts?.sampleEvery ?? 1)); }
         catch (e) { res = { ok: false, error: { msg: errMsg(e), line: 0 }, steps: [], out: '' }; }
         finally { fn.destroy(); }
       }
@@ -142,8 +143,9 @@ class CvRunner {
     this.pyReady = false;
   }
 
-  /** 끝나는 경우: {res} | {fallback} | {stopped} | {timeout} | {crash} | {engineError} */
-  run(lang, code, stdin, maxSteps, hooks = {}) {
+  /** 끝나는 경우: {res} | {fallback} | {stopped} | {timeout} | {crash} | {engineError}
+   *  opts: { recordFrom, sampleEvery } — 기록 범위 (없으면 예전과 같음) */
+  run(lang, code, stdin, maxSteps, hooks = {}, opts = {}) {
     if (this.pending) return Promise.resolve({ crash: '이미 실행 중이에요' });
     if (!this.spawn()) return Promise.resolve({ fallback: true });
     this.statusPrefix = '';
@@ -154,7 +156,7 @@ class CvRunner {
       this.helloP.then(ok => {
         if (this.pending !== p) return;                 // 기다리는 사이에 중지됨
         if (!ok || !this.w) { this.pending = null; resolve({ fallback: true }); return; }
-        this.w.postMessage({ type: 'run', id, lang, code, stdin, maxSteps });
+        this.w.postMessage({ type: 'run', id, lang, code, stdin, maxSteps, opts });
       });
     });
   }

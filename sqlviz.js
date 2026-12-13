@@ -7,7 +7,7 @@
  *    각 단계의 중간 결과를 따로 쿼리해서 보여준다.
  * ===================================================================== */
 
-const SQL_CDN = 'https://cdn.jsdelivr.net/npm/sql.js@1.10.3/dist/';
+// sql.js 주소(vendor/ 먼저, 없으면 CDN)와 비동기 로드는 assets.js 의 CvAssets.loadSqlJs()
 
 const SQL_SETUP = `-- SQLD 교재에 자주 나오는 EMP / DEPT 테이블
 CREATE TABLE DEPT (
@@ -606,8 +606,7 @@ const SQLV = { steps: [], idx: 0, raw: '', clean: '' };
 let sqlLibP = null;
 function loadSqlLib() {
   if (!sqlLibP) {
-    if (typeof initSqlJs !== 'function') return Promise.reject(new Error('sql.js 스크립트를 불러오지 못했어요 (인터넷 연결 확인)'));
-    sqlLibP = initSqlJs({ locateFile: f => SQL_CDN + f });
+    sqlLibP = CvAssets.loadSqlJs();
     sqlLibP.catch(() => { sqlLibP = null; });
   }
   return sqlLibP;

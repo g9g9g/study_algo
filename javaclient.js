@@ -261,13 +261,14 @@ class Solution {
 ` },
 ];
 
-async function javaTrace(code, stdin) {
+/** opts: { recordFrom, maxSteps, sampleEvery } — 기록 범위. 값이 있는 것만 요청에 싣는다 (없으면 예전과 같은 요청) */
+async function javaTrace(code, stdin, opts = {}) {
   if (location.protocol === 'file:') {
     return { ok: false, fatal: 'Java는 로컬 서버로 열었을 때만 실행돼요. 폴더의 실행.bat 을 더블클릭해서 http://localhost:8765 로 열어 주세요.' };
   }
   let r;
   try {
-    r = await fetch('/api/java', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ code, stdin }) });
+    r = await fetch('/api/java', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(javaRequestBody(code, stdin, opts)) });
   } catch (e) {
     return { ok: false, fatal: '로컬 서버에 연결하지 못했어요. 실행.bat(server.py)으로 열었는지 확인해 주세요.' };
   }
@@ -277,4 +278,12 @@ async function javaTrace(code, stdin) {
       : `서버 오류 (${r.status})` };
   }
   return r.json();
+}
+
+function javaRequestBody(code, stdin, opts = {}) {
+  const body = { code, stdin };
+  for (const key of ['recordFrom', 'maxSteps', 'sampleEvery']) {
+    if (opts[key] != null) body[key] = opts[key];
+  }
+  return body;
 }

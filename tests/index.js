@@ -8,3 +8,5 @@ require('./trace_player.test.js');
 require('./trace_memory.test.js');
 require('./trace_visual_model.test.js');
 require('./trace_history_model.test.js');
+require('./record_range.test.js');
+require('./share_persist.test.js');

@@ -10,7 +10,17 @@ class _StepLimit(BaseException):
 
 _PRIM = (int, float, bool, complex, type(None))
 
-def run_trace(code, stdin_text, max_steps):
+def run_trace(code, stdin_text, max_steps, record_from=None, sample_every=1):
+    # record_from : 이 줄 번호(숫자) 또는 함수 이름("solve", "Cls.solve")에 처음 닿을 때부터 기록 (그 전은 스냅샷 없이 세기만)
+    # sample_every: 기록 중 N 단계마다 1개만 남긴다 (기본 1 = 모두, 1보다 크면 단계마다 seq = 기록 시작 후 몇 번째)
+    rec_line = rec_name = None
+    if record_from is not None:
+        record_from = str(record_from).strip()
+        if record_from.isdigit():
+            rec_line = int(record_from)
+        else:
+            rec_name = record_from
+    sample_every = max(1, int(sample_every or 1))
     steps = []
     ids = {}
     keep = []
@@ -111,20 +121,59 @@ def run_trace(code, stdin_text, max_steps):
 
     count = [0]
     t0 = time.time()
+    # st: 기록 전(pre) 이면 아직 시작 위치에 못 닿음 · pre_n 기록 전에 지나간 단계 수 · seen 기록 중 지나간 단계 수
+    st = {'pre': record_from is not None, 'hit': False, 'pre_n': 0, 'seen': 0, 'trunc': None}
+
+    def name_hit(co):
+        if '.' in rec_name:
+            q = getattr(co, 'co_qualname', co.co_name)
+            return q == rec_name or q.endswith('.' + rec_name)
+        return co.co_name == rec_name
 
     def tracer(frame, event, arg):
         if frame.f_code.co_filename != '<user>':
             return None
+        if event == 'call':
+            if st['pre'] and rec_name is not None and name_hit(frame.f_code):
+                st['pre'] = False
+                st['hit'] = True
+            return tracer
         if event in ('line', 'return', 'exception'):
             count[0] += 1
-            if count[0] > max_steps:
+            if st['pre']:
+                if rec_line is not None and event == 'line' and frame.f_lineno == rec_line:
+                    st['pre'] = False
+                    st['hit'] = True
+                else:
+                    # 기록 전: 스냅샷 없이 세기만. 시작 위치에 끝내 못 닿으면 프로그램이 끝나는 순간만 남긴다
+                    if event == 'return' and frame.f_code.co_name == '<module>':
+                        steps.append(snapshot(frame, event, arg))
+                        return tracer
+                    st['pre_n'] += 1
+                    if (count[0] & 1023) == 0 and time.time() - t0 > 8:
+                        raise _StepLimit()
+                    return tracer
+            if st['trunc'] is not None or len(steps) >= max_steps:
                 # 기록은 멈추고 끝까지 실행 (시간 제한 8초). 프로그램이 끝나는 순간의 상태만 하나 더 남긴다
+                if st['trunc'] is None:
+                    st['trunc'] = len(steps)
                 if (count[0] & 1023) == 0 and time.time() - t0 > 8:
                     raise _StepLimit()
                 if event == 'return' and frame.f_code.co_name == '<module>':
                     steps.append(snapshot(frame, event, arg))
                 return tracer
-            steps.append(snapshot(frame, event, arg))
+            st['seen'] += 1
+            if sample_every > 1:
+                # 표본 기록이어도 프로그램이 끝나는 순간은 항상 남긴다
+                if (st['seen'] - 1) % sample_every != 0 and not (event == 'return' and frame.f_code.co_name == '<module>'):
+                    if (count[0] & 1023) == 0 and time.time() - t0 > 8:
+                        raise _StepLimit()
+                    return tracer
+                rec = snapshot(frame, event, arg)
+                rec['seq'] = st['seen']
+                steps.append(rec)
+            else:
+                steps.append(snapshot(frame, event, arg))
         return tracer
 
     try:
@@ -148,7 +197,11 @@ def run_trace(code, stdin_text, max_steps):
     try:
         exec(compiled, g)
     except _StepLimit:
-        error = {'msg': '실행 시간이 8초를 넘어서 멈췄어요. 무한 루프이거나 반복 횟수가 너무 많아요 (처음 ' + str(max_steps) + '단계까지는 기록돼 있어요).', 'line': steps[-1]['line'] if steps else 0}
+        if st['pre']:
+            msg = '실행 시간이 8초를 넘어서 멈췄어요. 기록 시작 위치(' + record_from + ')에 닿기 전이라 기록된 단계가 없어요.'
+        else:
+            msg = '실행 시간이 8초를 넘어서 멈췄어요. 무한 루프이거나 반복 횟수가 너무 많아요 (처음 ' + str(len(steps) if record_from is not None or sample_every > 1 else max_steps) + '단계까지는 기록돼 있어요).'
+        error = {'msg': msg, 'line': steps[-1]['line'] if steps else 0}
     except SystemExit:
         pass
     except BaseException as e:
@@ -162,8 +215,14 @@ def run_trace(code, stdin_text, max_steps):
     finally:
         sys.settrace(None)
         sys.stdin, sys.stdout, builtins.input = old_in, old_out, old_input
-    trunc = {'recorded': min(count[0], max_steps), 'executed': count[0]} if count[0] > max_steps else None
-    return json.dumps({'ok': error is None, 'error': error, 'steps': steps, 'out': out.getvalue(), 'truncated': trunc}, ensure_ascii=False)
+    trunc = {'recorded': st['trunc'], 'executed': count[0]} if st['trunc'] is not None else None
+    res = {'ok': error is None, 'error': error, 'steps': steps, 'out': out.getvalue(), 'truncated': trunc}
+    # Java(/api/java) 와 같은 모양. executed = 기록 전에 지나간 단계 수 (Python 은 정확히 센다)
+    if record_from is not None:
+        res['skipped'] = {'recordFrom': record_from, 'hit': st['hit'], 'executed': st['pre_n']}
+    if sample_every > 1:
+        res['sampled'] = {'every': sample_every, 'seen': st['seen']}
+    return json.dumps(res, ensure_ascii=False)
 `;
 
 const PY_EXAMPLES = [
