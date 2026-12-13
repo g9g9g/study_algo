@@ -327,7 +327,7 @@ CodeVisualizer.createEditor = ({ onRun, onEdit, onLanguageChange }) => {
     const hint = {
       py: 'Python 코드는 브라우저 속 Python 엔진(Pyodide)에서 실제로 실행돼요.',
       c: 'C 코드는 브라우저 안의 교육용 C 인터프리터로 실행돼요. 변수 주소와 포인터 화살표까지 보여줘요.',
-      java: 'Java 코드는 이 PC의 JDK로 실제 실행하면서 디버거로 한 줄씩 읽어와요. (실행.bat 으로 열어야 동작)',
+      java: 'Java 코드는 이 PC의 JDK로 실제 실행하면서 디버거로 한 줄씩 읽어와요.',
     }[lang];
     $('#py-viz').innerHTML = `<div class="placeholder"><div class="big">${lang === 'py' ? '🐍' : lang === 'c' ? '🅲' : '☕'}</div>${hint}<br><b>▶ 시각화 실행</b>을 눌러 보세요.</div>`;
     onLanguageChange(lang);
@@ -378,7 +378,7 @@ CodeVisualizer.createEditor = ({ onRun, onEdit, onLanguageChange }) => {
   function rangeSync() {
     const r = range(), box = $('#py-runopts');
     if (!box) return;
-    const fields = { recordFrom: '#py-ro-from', maxSteps: '#py-ro-max', sampleEvery: '#py-ro-every' };
+    const fields = RECORD_RANGE_FIELDS;
     for (const [key, sel] of Object.entries(fields)) {
       const el = $(sel);
       if (document.activeElement !== el && el.value !== r[key]) el.value = r[key];
@@ -386,7 +386,17 @@ CodeVisualizer.createEditor = ({ onRun, onEdit, onLanguageChange }) => {
     const RR = CodeVisualizer.recordRange;
     $('#py-ro-max').placeholder = '기본 ' + RR.DEFAULT_STEPS[language];
     const checked = RR.normalize(r);
-    for (const [key, sel] of Object.entries(fields)) $(sel).classList.toggle('bad', checked.field === key);
+    for (const [key, sel] of Object.entries(fields)) {
+      const input = $(sel);
+      const invalid = checked.field === key;
+      input.classList.toggle('bad', invalid);
+      input.setAttribute('aria-invalid', String(invalid));
+      if (invalid) input.setAttribute('aria-errormessage', 'py-run-detail');
+      else input.removeAttribute('aria-errormessage');
+    }
+    if ($('#py-run-status').textContent === '기록 범위 설정 오류') {
+      setStatus(checked.error ? '기록 범위 설정 오류' : '', checked.error ? 'bad' : '', checked.error);
+    }
     const text = checked.error ? '⚠ 설정을 확인해 주세요' : RR.describe(checked.options);
     $('#py-ro-sum').textContent = text || '처음부터 모두 기록';
     box.classList.toggle('on', !!text);

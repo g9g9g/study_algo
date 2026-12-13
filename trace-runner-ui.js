@@ -64,6 +64,8 @@ CodeVisualizer.recordRange = (() => {
   };
 })();
 
+const RECORD_RANGE_FIELDS = { recordFrom: '#py-ro-from', maxSteps: '#py-ro-max', sampleEvery: '#py-ro-every' };
+
 CodeVisualizer.createRunner = () => {
   let activeRunner = null;
 
@@ -73,10 +75,8 @@ CodeVisualizer.createRunner = () => {
     if (!pyodideP) {
       pyodideP = (async () => {
         if (typeof loadPyodide !== 'function') throw new Error('Pyodide 스크립트를 불러오지 못했어요 (인터넷 연결 확인)');
-        setStatus('Python 엔진 내려받는 중… (처음 한 번만, 10초 정도)', 'busy');
         const py = await loadPyodide();
         py.runPython(CodeVisualizer.python.source);
-        setStatus('Python 준비 완료', 'ok');
         return py;
       })();
       pyodideP.catch(() => { pyodideP = null; });
@@ -103,13 +103,11 @@ CodeVisualizer.createRunner = () => {
   }
 
   function pyShowAbort(title, detail, status) {
-    setStatus(status, 'bad');
-    $('#py-viz').innerHTML = `<div class="errbox"><b>${title}</b><br>${detail}</div>`;
+    setStatus(status, 'bad', `<b>${title}</b><br>${detail}`);
   }
 
   function pyShowEngineError(msg) {
-    setStatus('Python 엔진 로드 실패', 'bad');
-    $('#py-viz').innerHTML = `<div class="errbox"><b>Python 엔진을 불러오지 못했어요.</b><br>인터넷 연결을 확인하고 다시 시도해 주세요.<br><span class="muted">${esc(msg)}</span></div>`;
+    setStatus('Python 엔진 로드 실패', 'bad', '인터넷 연결을 확인하고 다시 시도해 주세요.<br>' + esc(msg));
   }
 
   /** 예전 방식: 메인 스레드에서 실행 (워커를 못 쓸 때). 실패 화면을 그렸으면 null */
@@ -120,6 +118,7 @@ CodeVisualizer.createRunner = () => {
       return CInterp.trace(code, stdin, maxSteps, opts);
     }
     let py;
+    setStatus('Python 엔진 준비 중…', 'busy');
     try {
       py = await loadPy();
     } catch (err) {
@@ -167,24 +166,24 @@ CodeVisualizer.createRunner = () => {
       pyStopBtn(false);
     }
     if (r.fallback) return pyRunMainThread(lang, code, stdin, maxSteps, opts);
-    // 워커를 끝냈으면 Python 엔진은 새 워커로 다시 받아 둔다 (상태 표시줄에는 멈춘 이유를 남긴 채로)
-    const repreload = why => { if (lang === 'py') { RUNNERS.py.statusPrefix = why + ' · '; pyPreload(); } };
+    // 워커를 끝냈으면 Python 엔진을 새 워커로 미리 준비한다.
+    const repreload = () => { if (lang === 'py') pyPreload(); };
     const pyNote = lang === 'py' ? '<br><span class="muted">Python 엔진은 새로 준비해요 (다시 내려받느라 몇 초 걸릴 수 있어요).</span>' : '';
     if (r.stopped) {
       pyShowAbort('⏹ 실행을 중지했어요.', '중간에 멈춰서 기록된 단계는 없어요. 코드나 입력값을 고친 뒤 다시 <b>▶ 시각화 실행</b>을 눌러 주세요.' + pyNote, '중지됨');
-      repreload('중지됨');
+      repreload();
       return null;
     }
     if (r.timeout) {
       pyShowAbort(`⏱ ${RUN_HARD_LIMIT_MS / 1000}초 안에 끝나지 않아서 강제로 멈췄어요.`,
         '무한 루프이거나, 한 번의 호출이 아주 오래 걸리는 코드예요 (예: <code>sum(range(10**10))</code>). 작은 입력으로 다시 해 보세요.' + pyNote, '시간 초과로 중지');
-      repreload('시간 초과로 중지');
+      repreload();
       return null;
     }
     if (r.engineError) { pyShowEngineError(r.engineError); return null; }
     if (r.crash) {
       pyShowAbort('실행 엔진에 문제가 생겼어요.', esc(r.crash) + pyNote, '실행 실패');
-      repreload('실행 실패');
+      repreload();
       return null;
     }
     return r.res;
@@ -196,7 +195,9 @@ CodeVisualizer.createRunner = () => {
     if (opts === undefined) {
       const read = CodeVisualizer.recordRange.read(language);
       if (read.error) {
-        pyShowAbort('⏩ 기록 범위 설정을 확인해 주세요.', read.error, '기록 범위 설정 오류');
+        setStatus('기록 범위 설정 오류', 'bad', read.error);
+        $('#py-runopts').open = true;
+        $(RECORD_RANGE_FIELDS[read.field]).focus();
         return null;
       }
       opts = read.options;

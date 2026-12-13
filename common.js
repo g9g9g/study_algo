@@ -6,10 +6,20 @@ const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;'
 
 let currentTab = 'py';
 
-function setStatus(text, kind = '') {
-  const el = $('#status');
+function announce(text) {
+  $('#ui-announcement').textContent = text;
+}
+
+function setStatus(text, kind = '', detail = '', tab = 'py') {
+  const el = $(`#${tab}-run-status`);
+  const message = $(`#${tab}-run-detail`);
+  if (el.textContent === text && el.className === kind && message.innerHTML === detail) return;
   el.textContent = text;
-  el.className = 'status ' + kind;
+  el.className = kind;
+  message.innerHTML = detail;
+  if (!kind) announce('');
+  $(`#${tab}-fix-code`).classList.add('hidden');
+  if (kind === 'ok' || kind === 'bad') announce([text, message.textContent].filter(Boolean).join('. '));
 }
 
 /** textarea + 줄번호 거터, Tab 들여쓰기, 자동 들여쓰기, Ctrl+Enter 실행 */
@@ -380,6 +390,17 @@ function attachRainbow(ta, opts) {
 
 function makeEditor(ta, gutter, { indent = '    ', onRun = null, autoIndent = null, snippets = null, onHint = null, complete = null, rainbow = null } = {}) {
   const rb = rainbow ? attachRainbow(ta, rainbow) : null;
+  let leaveWithTab = false;
+  ta.addEventListener('blur', () => { leaveWithTab = false; });
+  // Let the browser move focus before autocomplete or indentation can intercept Tab.
+  ta.addEventListener('keydown', e => {
+    if (e.isComposing) return;
+    if (e.key === 'Escape') leaveWithTab = true;
+    else if (e.key === 'Tab' && leaveWithTab) {
+      leaveWithTab = false;
+      e.stopImmediatePropagation();
+    } else if (e.key !== 'Shift') leaveWithTab = false;
+  }, true);
   if (complete) attachComplete(ta, complete);
   const hint = () => { if (onHint) onHint(snippetAt(ta, snippets)); };
   ta.addEventListener('input', hint);
@@ -446,12 +467,7 @@ function initTabs() {
   }));
 }
 
-document.addEventListener('keydown', e => {
-  const tag = (e.target.tagName || '').toLowerCase();
-  if (tag === 'textarea' || tag === 'input' || tag === 'select') return;
-  if (currentTab === 'py' && window.pyKey) window.pyKey(e);
-  if (currentTab === 'sql' && window.sqlKey) window.sqlKey(e);
-});
+
 
 initTabs();
 initTheme();

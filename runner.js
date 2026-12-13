@@ -20,12 +20,10 @@ const WORKER_HELLO_MS = 5000;      // 워커가 이 시간 안에 시작 신호�
 function cvWorkerMain(PY_TRACER_SRC, PYODIDE_URL) {
   let pyP = null;
   const errMsg = e => String((e && e.message) || e);
-  const status = (text, kind) => postMessage({ type: 'status', text, kind });
 
   function loadPy() {
     if (!pyP) {
       pyP = (async () => {
-        status('Python 엔진 내려받는 중… (처음 한 번만, 10초 정도)', 'busy');
         if (typeof loadPyodide !== 'function') importScripts(PYODIDE_URL + 'pyodide.js');
         const py = await loadPyodide({ indexURL: PYODIDE_URL });
         py.runPython(PY_TRACER_SRC);
@@ -80,7 +78,6 @@ class CvRunner {
     this.pending = null;     // { id, resolve, hooks, timer }
     this.seq = 0;
     this.pyReady = false;
-    this.statusPrefix = '';  // 중지 직후 엔진을 다시 받을 때 상태 앞에 붙이는 말 (예: "중지됨 · ")
   }
 
   /** 이 브라우저에서 워커를 쓸 수 있을 것 같은지 (한 번 실패하면 계속 메인 스레드) */
@@ -148,7 +145,6 @@ class CvRunner {
   run(lang, code, stdin, maxSteps, hooks = {}, opts = {}) {
     if (this.pending) return Promise.resolve({ crash: '이미 실행 중이에요' });
     if (!this.spawn()) return Promise.resolve({ fallback: true });
-    this.statusPrefix = '';
     const id = ++this.seq;
     return new Promise(resolve => {
       const p = { id, resolve, hooks, timer: null };
@@ -197,17 +193,8 @@ class CvRunner {
     if (!m) return;
     const p = this.pending;
     switch (m.type) {
-      // 다른 워커가 실행 중이면(예: C 실행 중에 Python 엔진 미리받기 끝남) 그쪽 "실행 중…" 표시를 덮지 않는다
-      case 'status':
-        if (p || !CvRunner.anyBusy()) setStatus(this.statusPrefix + m.text, m.kind || '');
-        break;
       case 'pyready':
-        if (!this.pyReady) { this.pyReady = true; if (!CvRunner.anyBusy()) setStatus(this.statusPrefix + 'Python 준비 완료', 'ok'); }
-        this.statusPrefix = '';
-        break;
-      case 'pyfail':
-        if (!CvRunner.anyBusy()) setStatus(this.statusPrefix + 'Python 엔진 로드 실패 (실행할 때 다시 시도해요)', 'bad');
-        this.statusPrefix = '';
+        this.pyReady = true;
         break;
       case 'started':
         if (p && p.id === m.id) {
@@ -226,6 +213,4 @@ class CvRunner {
   }
 }
 CvRunner.broken = false;
-CvRunner.anyBusy = () => Object.values(RUNNERS).some(r => r.busy);
-
 const RUNNERS = { py: new CvRunner('py'), c: new CvRunner('c') };

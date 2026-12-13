@@ -2,6 +2,69 @@
 
 globalThis.CodeVisualizer ??= {};
 CodeVisualizer.player = (() => {
+  function gapBefore(step, previous) {
+    return step.gapBefore ?? (previous?.seq != null && step.seq > previous.seq + 1
+      ? { skipped: step.seq - previous.seq - 1 } : null);
+  }
+
+  function stageIndex(value, count) {
+    const number = Number(value);
+    return Number.isInteger(number) && number >= 1 && number <= count ? number - 1 : null;
+  }
+
+  function nextLineIndex(steps, index, line) {
+    for (let offset = 1; offset <= steps.length; offset++) {
+      const candidate = (index + offset) % steps.length;
+      if (steps[candidate].line === line) return candidate;
+    }
+    return null;
+  }
+
+  function changedBindings(step, previous) {
+    if (!previous || gapBefore(step, previous)) return [];
+    const { model } = CodeVisualizer;
+    const oldFrames = new Map(previous.frames.map(frame => [frame.id, frame]));
+    let before, after;
+    const changes = [];
+    for (const frame of [...step.frames].reverse()) {
+      const oldFrame = oldFrames.get(frame.id);
+      if (!oldFrame) continue;
+      const bindings = new Map(oldFrame.vars.map(binding => [binding.name, binding]));
+      for (const binding of frame.vars) {
+        const old = bindings.get(binding.name);
+        if (!old || old.address !== binding.address) continue;
+        if (old.value.tag === 'reference' || binding.value.tag === 'reference') {
+          before ??= model.index(previous);
+          after ??= model.index(step);
+        }
+        const from = model.summarize(old.value, before);
+        const to = model.summarize(binding.value, after);
+        if (from !== to) changes.push({ frame: frame.name, name: binding.name, from, to });
+      }
+    }
+    return changes;
+  }
+
+  /** Bindings that did not exist at the previous recorded step (new local, new call's parameters).
+   *  The memory view marks these as changed too, so the step summary lists them. */
+  function createdBindings(step, previous) {
+    if (!previous || gapBefore(step, previous)) return [];
+    const { model } = CodeVisualizer;
+    const oldFrames = new Map(previous.frames.map(frame => [frame.id, frame]));
+    let after;
+    const created = [];
+    for (const frame of [...step.frames].reverse()) {
+      const old = new Map((oldFrames.get(frame.id)?.vars ?? []).map(binding => [binding.name, binding]));
+      for (const binding of frame.vars) {
+        const prior = old.get(binding.name);
+        if (prior && prior.address === binding.address) continue;
+        if (binding.value.tag === 'reference') after ??= model.index(step);
+        created.push({ frame: frame.name, name: binding.name, to: model.summarize(binding.value, after) });
+      }
+    }
+    return created;
+  }
+
   function describe(step, previous, lines, language) {
     const { model } = CodeVisualizer;
     const calls = model.calls(step);
@@ -9,48 +72,68 @@ CodeVisualizer.player = (() => {
     const source = (lines[step.line - 1] ?? '').trim();
     const label = name => name.startsWith('new ') ? '<b>' + esc(name.slice(4)) + '</b> 생성자'
       : '함수 <b>' + esc(name) + '()</b>';
-    let html = '';
-    if (step.gapBefore?.reason === 'recordFrom') {
-      const { skipped, target, hit } = step.gapBefore;
+    let gapNote = '', change = '';
+    const gap = gapBefore(step, previous);
+    const split = (next = '—') => gapNote +
+      '<div><b>방금 바뀐 것</b> · ' + (change || (gap ? '기록 생략 구간의 변화는 확인할 수 없어요.' : '기록에서 확인된 변화 없음')) +
+      '</div><div><b>다음 실행 줄</b> · ' + next + '</div>';
+    if (gap?.reason === 'recordFrom') {
+      const { skipped, target, hit } = gap;
       const where = '<b>' + esc(placeName(target)) + '</b>';
-      html += hit
+      gapNote = hit
         ? '<span class="gapnote">⏩ ' + (skipped == null ? '' : '건너뜀 ' + skipped.toLocaleString() + '단계 · ') +
           '기록 시작 위치(' + where + ')까지는 기록 없이 빠르게 실행했어요. 여기부터 기록이에요.</span><br>'
         : '<span class="gapnote">⏩ 기록 시작 위치(' + where + ')에 한 번도 닿지 않았어요' +
           (skipped == null ? '' : ' (건너뜀 ' + skipped.toLocaleString() + '단계)') + '. 프로그램이 끝난 상태만 보여요.</span><br>';
-    } else if (step.gapBefore) {
-      const { skipped } = step.gapBefore;
+    } else if (gap) {
+      const { skipped } = gap;
       const count = skipped > 0 ? '중간 ' + skipped.toLocaleString() + '단계는' : '나머지는';
-      html += '<span class="gapnote">⏩ 단계가 많아서 ' + count +
+      gapNote = '<span class="gapnote">⏩ 기록 생략 · ' + count +
         ' 기록하지 않고 실행했어요. 아래는 그 뒤의 상태예요.</span><br>';
     }
-    if (frame && previous && !step.gapBefore && calls.length > model.calls(previous).length) {
-      html += '📞 ' + label(frame.name) + ' 호출! 새 프레임(변수 공간)이 생겼어요. ';
+    const priorCalls = previous ? model.calls(previous) : [];
+    if (frame && previous && !gap && calls.length > priorCalls.length &&
+        priorCalls.every((prior, index) => prior.id === calls[index].id)) {
+      change += '📞 ' + label(frame.name) + ' 호출. 새 프레임(변수 공간)이 생겼어요. ';
+    }
+    const changes = [...changedBindings(step, previous), ...createdBindings(step, previous)];
+    if (changes.length) {
+      change += changes.slice(0, 4).map(({ frame, name, from, to }) =>
+        '<code>' + esc(name) + '</code> (' + esc(frame) + ') ' + (from === undefined
+          ? '새 값 <code>' + esc(to) + '</code>'
+          : '<code>' + esc(from) + '</code> → <code>' + esc(to) + '</code>')).join(' · ');
+      if (changes.length > 4) change += ' · 외 ' + (changes.length - 4) + '개';
+      change += ' ';
     }
     if (step.event === 'line') {
-      return html + '<b>' + (step.line ?? '?') + '번째 줄</b>을 실행하기 직전이에요 → <code>' + esc(source) + '</code>';
+      return split('<b>' + (step.line ?? '?') + '번째 줄</b> → <code>' + esc(source) + '</code>');
     }
     if (step.event === 'exception') {
-      return html + '⚠️ ' + (step.line ?? '?') + '번째 줄에서 예외 발생: <code>' + esc(step.message ?? '') + '</code>';
+      change += '⚠️ ' + (step.line ?? '?') + '번째 줄에서 예외 발생: <code>' + esc(step.message ?? '') + '</code>';
+      return split();
     }
     if (step.event === 'error') {
       const where = step.line == null ? '실행이 멈췄어요.' : step.line + '번째 줄에서 멈췄어요.';
-      return html + '❌ <b>' + where + '</b> <code>' + esc(step.message ?? '') + '</code>';
+      change += '❌ <b>' + where + '</b> <code>' + esc(step.message ?? '') + '</code>';
+      return split();
     }
     if (step.event === 'return') {
       const result = model.summarize(step.returnValue, model.index(step));
       const main = frame && (frame.name === 'main' || frame.name.endsWith('.main'));
       if (!frame || (main && calls.length === 1)) {
-        return html + '✅ 프로그램이 끝까지 실행됐어요.' +
+        change += '✅ 프로그램이 끝까지 실행됐어요.' +
           (language === 'c' && step.returnValue ? ' (main 반환값 ' + esc(result) + ')' : '');
+        return split();
       }
       if (!step.returnValue) {
-        return html + '↩ ' + label(frame.name) + ' 실행이 끝나요. 이 프레임은 사라지고 호출한 곳으로 돌아가요.';
+        change += '↩ ' + label(frame.name) + ' 실행이 끝나요. 이 프레임은 사라지고 호출한 곳으로 돌아가요.';
+        return split();
       }
-      return html + '↩ ' + label(frame.name) + '가 값 <code>' + esc(result) +
+      change += '↩ ' + label(frame.name) + '가 값 <code>' + esc(result) +
         '</code>을(를) 돌려주고 끝나요. 이 프레임은 사라져요.';
+      return split();
     }
-    return html;
+    return split();
   }
 
   function output(trace, index) {
@@ -85,11 +168,20 @@ CodeVisualizer.player = (() => {
     return parts.join(' · ');
   }
 
-  return { describe, output, stepLabel, rangeNote, placeName };
+  /** Whether a page-wide playback shortcut may act on a key pressed while `target` has focus.
+   *  Text fields, selects, sliders and tabs keep their own keys; buttons keep Space (it presses them). */
+  function shortcutTarget(target, key, region = null) {
+    if (!target?.closest) return true;
+    if (target.closest('input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="slider"], [role="tab"]')) return false;
+    if (key === ' ' && target !== region && target.closest('button, a[href], summary, [role="button"]')) return false;
+    return true;
+  }
+
+  return { describe, output, stepLabel, rangeNote, placeName, gapBefore, stageIndex, nextLineIndex, changedBindings, createdBindings, shortcutTarget };
 })();
 
 CodeVisualizer.createPlayer = dot => {
-  let trace = null, steps = [], codeLines = [], idx = 0, timer = null, viewing = false;
+  let trace = null, steps = [], codeLines = [], idx = 0, timer = null, viewing = false, errorLine = null;
 
   function show(result, code, highlighted) {
     codeLines = code.split('\n');
@@ -97,6 +189,7 @@ CodeVisualizer.createPlayer = dot => {
     // 재생 모드로 전환
     viewing = true;
     $('#py-editor-wrap').classList.add('hidden');
+    $('#py-code-help').classList.add('hidden');
     $('#py-sniphint').classList.add('hidden');
     $('#py-codeview').classList.remove('hidden');
     $('#py-legend').classList.remove('hidden');
@@ -104,7 +197,7 @@ CodeVisualizer.createPlayer = dot => {
     $('#py-edit').classList.remove('hidden');
     const hlLines = highlighted.split('\n');
     $('#py-codeview').innerHTML = codeLines.map((l, i) =>
-      `<div class="cl" data-line="${i + 1}"><span class="ln">${i + 1}</span><span class="mk"></span><span class="src">${hlLines[i] || ' '}</span></div>`).join('');
+      `<div class="cl" data-line="${i + 1}" role="button" tabindex="${i === 0 ? 0 : -1}"><span class="ln">${i + 1}</span><span class="mk"></span><span class="src">${hlLines[i] || ' '}</span></div>`).join('');
     $$('#py-codeview .cl').forEach(el => el.addEventListener('click', () => pyJumpToLine(+el.dataset.line)));
     // 줄 번호(.ln)를 누르면 단계 이동 대신 다음 실행의 '여기부터 기록' 시작 줄 지정/해제 (에디터 거터와 같은 동작)
     $$('#py-codeview .cl .ln').forEach(el => {
@@ -116,8 +209,13 @@ CodeVisualizer.createPlayer = dot => {
     });
     markRecordLine();
     $('#py-slider').max = steps.length - 1;
+    $('#py-step-target').max = steps.length;
+    $('#py-step-target').value = '';
+    const gaps = steps.flatMap((step, i) => CodeVisualizer.player.gapBefore(step, steps[i - 1]) ? [i] : []);
+    $('#py-gap-track').innerHTML = gaps.map(i => `<i style="left:${i / Math.max(1, steps.length - 1) * 100}%"></i>`).join('');
+    $('#py-gap-key').classList.toggle('hidden', !gaps.length);
     // 자료구조 패널: 실행마다 새 세션, 패널에서 단계로 이동할 때도 같은 pyGo 경로를 쓴다
-    CodeVisualizer.visual?.attach(trace, { goTo: i => { pyStop(); pyGo(i); } });
+    CodeVisualizer.visual?.attach(trace, { goTo: i => moveTo(i) });
     pyGo(0);
   }
 
@@ -125,12 +223,12 @@ CodeVisualizer.createPlayer = dot => {
     const error = result.error;
     if (error?.kind === 'fatal' || error?.kind === 'syntax') {
       const syntax = error.kind === 'syntax';
-      setStatus(syntax ? '문법 오류' : '실행 실패', 'bad');
-      const line = error.line;
-      const heading = syntax ? ((line ? line + '번째 줄 ' : '') + '문법(컴파일) 오류<br>') : '';
-      const source = syntax && line ? '<br><code>' + esc(codeLines[line - 1] ?? '') + '</code>' : '';
-      $('#py-viz').innerHTML = '<div class="errbox"><b>' + heading +
-        esc(error.message).replace(/\n/g, '<br>') + source + '</b></div>';
+      errorLine = error.line;
+      const where = syntax && errorLine ? errorLine + '번째 줄 · ' : '';
+      const source = where ? '<br><code>' + esc(codeLines[errorLine - 1] ?? '') + '</code>' : '';
+      setStatus(where + (syntax ? '문법(컴파일) 오류' : '실행 실패'), 'bad',
+        esc(error.message).replace(/\n/g, '<br>') + source);
+      $('#py-fix-code').classList.toggle('hidden', !syntax);
       if (syntax) $('#py-out').textContent = '';
       return false;
     }
@@ -145,7 +243,8 @@ CodeVisualizer.createPlayer = dot => {
       (tr.executed == null ? '나머지는 기록 없이 실행' : '총 ' + tr.executed.toLocaleString() + '단계 실행')
       : result.steps.length + '단계 기록';
     const range = CodeVisualizer.player.rangeNote(result);
-    setStatus((error ? '오류로 중단 · ' : '완료 · ') + count + (range ? ' · ' + range : ''), error ? 'bad' : 'ok');
+    setStatus((error ? '오류로 중단 · ' : '기록 완료 · ') + count + (range ? ' · ' + range : ''),
+      error ? 'bad' : 'ok', error ? esc(error.message ?? '') : '');
     return true;
   }
 
@@ -157,22 +256,28 @@ CodeVisualizer.createPlayer = dot => {
 
   function pyJumpToLine(line) {
     pyStop();
-    const n = steps.length;
-    for (let k = 1; k <= n; k++) {
-      const j = (idx + k) % n;
-      if (steps[j].line === line) { pyGo(j); return; }
-    }
+    const next = CodeVisualizer.player.nextLineIndex(steps, idx, line);
+    if (next !== null) moveTo(next);
+    else announce(line + '번째 줄의 기록된 단계가 없어요.');
+  }
+
+  function moveTo(index) {
+    pyStop();
+    pyGo(index);
+    const step = steps[index];
+    const description = [...$('#py-stepdesc').children].filter(node => node.textContent)
+      .map(node => node.textContent.trim()).join('. ');
+    announce($('#py-stepno').textContent + (step.line ? ' · ' + step.line + '번째 줄' : '') + '. ' + description);
   }
 
   function pyAct(a) {
     const n = steps.length;
     if (!n) return;
     if (a === 'play') { timer ? pyStop() : pyPlay(); return; }
-    pyStop();
-    if (a === 'first') pyGo(0);
-    if (a === 'last') pyGo(n - 1);
-    if (a === 'next') pyGo(Math.min(n - 1, idx + 1));
-    if (a === 'prev') pyGo(Math.max(0, idx - 1));
+    if (a === 'first') moveTo(0);
+    if (a === 'last') moveTo(n - 1);
+    if (a === 'next') moveTo(Math.min(n - 1, idx + 1));
+    if (a === 'prev') moveTo(Math.max(0, idx - 1));
   }
 
   function pyPlay() {
@@ -197,14 +302,35 @@ CodeVisualizer.createPlayer = dot => {
     const st = steps[i];
     const prev = i > 0 ? steps[i - 1] : null;
 
-    $$('#py-codeview .cl').forEach(el => el.classList.remove('next', 'prev', 'err', 'ret'));
-    if (prev && prev.line && prev.line !== st.line) $(`#py-codeview .cl[data-line="${prev.line}"]`)?.classList.add('prev');
+    $$('#py-codeview .cl').forEach(el => {
+      el.classList.remove('next', 'prev', 'err', 'ret');
+      el.removeAttribute('aria-current');
+    });
+    if (prev?.event === 'line' && prev.line && prev.line !== st.line && !CodeVisualizer.player.gapBefore(st, prev)) $(`#py-codeview .cl[data-line="${prev.line}"]`)?.classList.add('prev');
     const cls = (st.event === 'error' || st.event === 'exception') ? 'err' : st.event === 'return' ? 'ret' : 'next';
     const curEl = $(`#py-codeview .cl[data-line="${st.line}"]`);
-    if (curEl) { curEl.classList.add(cls); curEl.scrollIntoView({ block: 'nearest' }); }
+    if (curEl) {
+      curEl.classList.add(cls);
+      curEl.setAttribute('aria-current', 'location');
+      curEl.scrollIntoView({ block: 'nearest' });
+    }
 
     $('#py-slider').value = i;
-    $('#py-stepno').textContent = CodeVisualizer.player.stepLabel(trace, i);
+    $('#py-stepno').textContent = (i + 1) + ' / ' + steps.length + '단계';
+    const label = CodeVisualizer.player.stepLabel(trace, i);
+    const sequence = $('#py-step-seq');
+    sequence.textContent = label.split(' · ')[1] ?? '';
+    sequence.classList.toggle('hidden', !sequence.textContent);
+    $('#py-slider').setAttribute('aria-valuetext', label +
+      (CodeVisualizer.player.gapBefore(st, prev) ? ' · 기록 생략 뒤' : ''));
+    $('#py-step-target').placeholder = String(i + 1);
+    for (const button of $$('#py-player [data-act]')) {
+      const action = button.dataset.act;
+      const atBoundary = (i === 0 && ['first', 'prev'].includes(action)) ||
+        (i === steps.length - 1 && ['next', 'last'].includes(action)) ||
+        (steps.length === 1 && action === 'play');
+      button.setAttribute('aria-disabled', String(atBoundary));
+    }
     $('#py-stepdesc').innerHTML = CodeVisualizer.player.describe(st, prev, codeLines, trace.language);
     const outEl = $('#py-out');
     outEl.textContent = CodeVisualizer.player.output(trace, i);
@@ -212,18 +338,18 @@ CodeVisualizer.createPlayer = dot => {
     if (dot.isActive()) {
       dot.render(trace, codeLines.join('\n'), i, jump);
     } else {
-      CodeVisualizer.memory.render($('#py-viz'), st, prev, trace.language);
+      CodeVisualizer.memory.render($('#py-viz'), st, CodeVisualizer.player.gapBefore(st, prev) ? null : prev, trace.language);
     }
     CodeVisualizer.visual?.update(i);
   }
 
   function handleKey(e) {
-    if (!viewing) return;
-    if (e.key === 'ArrowRight') { e.preventDefault(); pyAct('next'); }
-    else if (e.key === 'ArrowLeft') { e.preventDefault(); pyAct('prev'); }
-    else if (e.key === ' ') { e.preventDefault(); pyAct('play'); }
-    else if (e.key === 'Home') pyAct('first');
-    else if (e.key === 'End') pyAct('last');
+    if (!viewing || currentTab !== 'py' || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+    const action = { ArrowRight: 'next', ArrowLeft: 'prev', ' ': 'play', Home: 'first', End: 'last' }[e.key];
+    if (!action || !CodeVisualizer.player.shortcutTarget(e.target, e.key, $('#py-player'))) return;
+    e.preventDefault();
+    if (steps.length > 1 && !((action === 'next' && idx === steps.length - 1) ||
+        (action === 'prev' && idx === 0))) pyAct(action);
   }
 
   function pyShowEditor() {
@@ -231,6 +357,7 @@ CodeVisualizer.createPlayer = dot => {
     viewing = false;
     CodeVisualizer.visual?.detach();
     $('#py-editor-wrap').classList.remove('hidden');
+    $('#py-code-help').classList.remove('hidden');
     $('#py-sniphint').classList.remove('hidden');
     $('#py-codeview').classList.add('hidden');
     $('#py-legend').classList.add('hidden');
@@ -240,10 +367,46 @@ CodeVisualizer.createPlayer = dot => {
   }
 
   function init() {
-    window.pyKey = handleKey;
+    // 입력칸 밖이면 페이지 어디서든 ← → Home End Space 로 재생을 조작한다 (예전 전역 단축키 유지)
+    document.addEventListener('keydown', handleKey);
     $('#py-edit').addEventListener('click', pyShowEditor);
-    $$('#py-player [data-act]').forEach(button => button.addEventListener('click', () => pyAct(button.dataset.act)));
-    $('#py-slider').addEventListener('input', e => { pyStop(); pyGo(+e.target.value); });
+    $('#py-fix-code').addEventListener('click', () => {
+      pyShowEditor();
+      const editor = $('#py-code');
+      const editable = editor.value.split('\n');
+      const line = editable[errorLine - 1];
+      if (line !== undefined && line === codeLines[errorLine - 1]) {
+        const start = editable.slice(0, errorLine - 1).reduce((offset, text) => offset + text.length + 1, 0);
+        editor.setSelectionRange(start, start + line.length);
+        editor.scrollTop = Math.max(0, errorLine - 2) * parseFloat(getComputedStyle(editor).lineHeight);
+      }
+    });
+    $('#py-codeview').addEventListener('keydown', e => {
+      const row = e.target.closest('.cl');
+      if (!row || e.altKey || e.ctrlKey || e.metaKey) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        pyJumpToLine(+row.dataset.line);
+        return;
+      }
+      const destination = { ArrowUp: row.previousElementSibling, ArrowDown: row.nextElementSibling,
+        Home: row.parentNode.firstElementChild, End: row.parentNode.lastElementChild }[e.key];
+      if (destination) {
+        e.preventDefault();
+        row.tabIndex = -1;
+        destination.tabIndex = 0;
+        destination.focus();
+      }
+    });
+    $$('#py-player [data-act]').forEach(button => button.addEventListener('click', () => {
+      if (button.getAttribute('aria-disabled') !== 'true') pyAct(button.dataset.act);
+    }));
+    $('#py-slider').addEventListener('input', e => moveTo(+e.target.value));
+    $('#py-step-form').addEventListener('submit', e => {
+      e.preventDefault();
+      const target = CodeVisualizer.player.stageIndex($('#py-step-target').value, steps.length);
+      if (target !== null) moveTo(target);
+    });
     document.addEventListener('cv-record-from', markRecordLine);
     window.addEventListener('resize', () => {
       if (viewing && currentTab === 'py' && !dot.isActive()) CodeVisualizer.memory.drawArrows($('#py-viz'));

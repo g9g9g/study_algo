@@ -220,7 +220,7 @@ CodeVisualizer.memory = (() => {
         rows += '<tr class="retrow"><td class="vn">반환값</td><td class="vv">' + renderValue(step.returnValue) + '</td></tr>';
       }
       frames += '<div class="frame' + (highlight ? ' current' : '') + '"><div class="fname">' + title +
-        (highlight ? '<span class="badge">실행 중</span>' : '') + '</div>' +
+        (highlight ? '<span class="badge">' + (frame.kind === 'call' ? '▶ 현재 호출' : '현재 범위') + '</span>' : '') + '</div>' +
         (rows ? '<table class="vars">' + rows + '</table>' : '<div class="novars">' + (c ? '(변수 없음)' : '(아직 변수 없음)') + '</div>') + '</div>';
     });
     frames += '</div>';
@@ -245,7 +245,8 @@ CodeVisualizer.memory = (() => {
     }
     if (!blocks.length) heap += '<div class="novars">' +
       (c ? '(없음 — malloc 으로 만든 메모리가 여기에 나타나요)' : '(객체 없음 — 숫자·문자열은 변수 칸에 바로 표시돼요)') + '</div>';
-    return '<div class="viz-inner"><svg class="arrows"></svg>' + frames + heap + '</div></div>';
+    return '<div class="view-key"><span class="key-change">◆ 값 변경</span> <span class="key-call">▶ 현재 호출</span></div>' +
+      '<div class="viz-inner"><svg class="arrows"></svg>' + frames + heap + '</div></div>';
   }
 
   function drawArrows(root) {

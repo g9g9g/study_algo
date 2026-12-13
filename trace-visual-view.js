@@ -263,7 +263,8 @@ CodeVisualizer.visual = (() => {
     // Change marks compare with the previous recorded step, never across a gap.
     let changed = new Set();
     const i = session.index;
-    if (i > 0 && !d.step.gapBefore) {
+    const gap = CodeVisualizer.player.gapBefore(d.step, session.trace.steps[i - 1]);
+    if (i > 0 && !gap) {
       const prev = session.derived(i - 1);
       if (!prev.structures.has(candidate.id)) {
         prev.structures.set(candidate.id, VM.buildStructure(prev.step, candidate, prev.lookup, { ...VM.LIMITS, nodes: VISIBLE.nodes }));
@@ -341,10 +342,12 @@ CodeVisualizer.visual = (() => {
       const selected = session.selection.node === node.key;
       const group = svg('g', { class: 'vp-node' + (changed.has(node.key) ? ' changed' : '') + (selected ? ' sel' : '') +
         (node.key === structure.rootKey ? ' root' : ''), tabindex: '0', role: 'button', 'data-pick': '',
-        'aria-label': (node.type ?? '노드') + ' ' + node.label });
+        'aria-label': (node.type ?? '노드') + ' ' + node.label + (changed.has(node.key) ? ' · 값 변경' : '') });
       group.append(svg('rect', { x: p.x - N.w / 2, y: p.y - N.h / 2, width: N.w, height: N.h, rx: 8 }));
       group.append(svg('text', { x: p.x, y: p.y + 5, 'text-anchor': 'middle', class: 'vp-nlabel' }, clip(node.label || '·')));
       group.append(svg('title', {}, (node.type ?? '') + ' ' + node.fields.map(item => item.name + '=' + item.text).join(', ')));
+      if (changed.has(node.key)) group.append(svg('text', { x: p.x + N.w / 2 - 9, y: p.y - 7,
+        'text-anchor': 'middle', class: 'vp-ptr' }, '◆'));
       const names = structure.pointers.get(node.key);
       if (names?.length) {
         group.append(svg('text', { x: p.x, y: p.y - N.h / 2 - 6, 'text-anchor': 'middle', class: 'vp-ptr' }, clip(names.join(', '), 16)));
@@ -363,8 +366,8 @@ CodeVisualizer.visual = (() => {
     if (counts.unresolved) summary.push('확인할 수 없는 링크 ' + counts.unresolved + '개 (?)');
     if (counts.omitted) summary.push(structure.omitted && counts.omitted === 1 && list ? '노드가 많아 뒤쪽은 생략했어요' : '생략 ' + counts.omitted + '개');
     if (counts.outside) summary.push('목록 밖을 가리키는 링크 ' + counts.outside + '개');
-    if (changed.size && i > 0) summary.push('노란색 = 방금 바뀐 노드');
-    if (d.step.gapBefore) summary.push('기록이 건너뛴 단계라 변화 표시는 생략');
+    if (changed.size) note(info, '◆ 값 변경', 'key-change');
+    if (gap) summary.push('기록 생략 구간의 변화는 표시하지 않아요');
     note(info, summary.join(' · '));
     const picked = structure.nodes.find(node => node.key === session.selection.node);
     if (picked) info.append(detailTable(picked.type ?? '노드', picked.fields.map(item => [item.name, item.text])));
@@ -391,6 +394,13 @@ CodeVisualizer.visual = (() => {
   }
 
   // ---------- (b) graph tab ----------
+  function graphMarkLabels(mark) {
+    const labels = [];
+    if (mark?.visited) labels.push('✓ 방문');
+    if (mark?.queued) labels.push('▣ 큐/스택에 있음');
+    return labels;
+  }
+
   function renderGraph({ session, d, tools, stage, info }) {
     d.graphCandidates ??= VM.graphCandidates(d.step, d.lookup);
     const all = d.graphCandidates;
@@ -471,13 +481,16 @@ CodeVisualizer.visual = (() => {
     for (const vertex of vertices) {
       const p = layout.pos.get(vertex.id);
       const mark = marks.get(vertex.id);
+      const states = graphMarkLabels(mark);
       const isolated = !graph.edges.some(edge => edge.from === vertex.id || edge.to === vertex.id);
       const group = svg('g', { class: 'vp-vertex' + (mark?.visited ? ' visited' : '') + (mark?.queued ? ' queued' : '') +
         (focus === vertex.id ? ' sel' : '') + (focus && focus !== vertex.id && !graph.vertices.find(item => item.id === focus)?.neighbors.includes(vertex.id) ? ' dim' : '') +
         (vertex.partial ? ' partial' : '') + (isolated ? ' isolated' : ''), tabindex: '0', role: 'button', 'data-pick': '',
-        'aria-label': '정점 ' + vertex.label });
+        'aria-label': ['정점 ' + vertex.label, ...states].join(' · ') });
       group.append(svg('circle', { cx: p.x, cy: p.y, r }));
       group.append(svg('text', { x: p.x, y: p.y + 4, 'text-anchor': 'middle', class: 'vp-nlabel' }, clip(vertex.label, 5)));
+      if (states.length) group.append(svg('text', { x: p.x, y: p.y - r - 4, 'text-anchor': 'middle',
+        class: 'vp-ptr' }, states.map(label => label.split(' ')[0]).join(' ')));
       if (mark?.names.length) {
         const below = p.y > layout.center;
         group.append(svg('text', { x: p.x, y: below ? p.y + r + 14 : p.y - r - 6, 'text-anchor': 'middle', class: 'vp-ptr' },
@@ -500,7 +513,9 @@ CodeVisualizer.visual = (() => {
     if (graph.notes.omittedVertices || hidden) summary.push('정점 ' + (graph.notes.omittedVertices + hidden) + '개 생략' +
       (hidden ? ' (정점을 고르면 그 주변만 보여요)' : ''));
     if (hiddenEdges) summary.push('간선 ' + hiddenEdges + '개 생략');
-    if (marks.size) summary.push('초록 = 방문 · 굵은 테두리 = 큐/스택 안 · 위 글자 = 그 정점을 가리키는 변수');
+    if ([...marks.values()].some(mark => mark.visited)) note(info, '✓ 방문', 'key-visited');
+    if ([...marks.values()].some(mark => mark.queued)) note(info, '▣ 큐/스택에 있음', 'key-queued');
+    if ([...marks.values()].some(mark => mark.names.length)) summary.push('정점 아래 글자 = 그 정점을 가리키는 변수');
     note(info, summary.join(' · '));
     const picked = focus && graph.vertices.find(item => item.id === focus);
     if (picked) {
@@ -521,6 +536,6 @@ CodeVisualizer.visual = (() => {
   if (typeof document !== 'undefined' && document.getElementById('py-vpanel')) ensure();
 
   const helpers = { el, svg, note, picker, svgRoot, detailTable, clip };
-  return { attach, update, detach, registerTab, helpers,
+  return { attach, update, detach, registerTab, helpers, graphMarkLabels,
     render: () => session && render(), requestRender: () => schedule(false) };
 })();

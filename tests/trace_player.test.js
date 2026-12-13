@@ -85,7 +85,8 @@ test('classic worker source still runs C without main-thread bindings', async ()
 });
 
 test('runner UI can stop and restart a worker execution', async () => {
-  const view = { innerHTML: '', classList: { toggle() {} } };
+  const view = { classList: { toggle() {} } };
+  let feedback;
   let finish;
   const worker = {
     get busy() { return !!finish; },
@@ -99,7 +100,7 @@ test('runner UI can stop and restart a worker execution', async () => {
   };
   const fixture = vm.createContext({ CodeVisualizer: { python: { maxSteps: 1000 } },
     CvRunner: { supported: () => true }, RUNNERS: { c: worker }, clearInterval,
-    $: () => view, setStatus() {} });
+    $: () => view, setStatus(status, kind, detail) { feedback = { status, kind, detail }; } });
   const file = 'trace-runner-ui.js';
   vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), fixture, { filename: file });
   const runner = fixture.CodeVisualizer.createRunner();
@@ -107,7 +108,8 @@ test('runner UI can stop and restart a worker execution', async () => {
   assert.equal(runner.canStop(), true);
   runner.stop();
   assert.equal(await first, null);
-  assert.match(view.innerHTML, /실행을 중지했어요/);
+  assert.equal(feedback.status, '중지됨');
+  assert.match(feedback.detail, /실행을 중지했어요/);
   const next = runner.run('c', 'int main() { return 0; }', '');
   assert.equal(runner.canStop(), true);
   finish({ res: { ok: true } });

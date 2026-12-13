@@ -274,9 +274,11 @@ function cellHtml(v) {
 
 function tableHtml(cols, rows, o = {}) {
   const MAX = 300;
-  let h = '<div class="tblwrap">' + (o.caption ? `<div class="tcap">${o.caption}</div>` : '');
-  h += '<table class="rt"><thead><tr>' + (o.lead ? `<th class="lead">${o.leadHead || ''}</th>` : '') +
-    cols.map((c, j) => `<th class="${o.colClass ? o.colClass(j) : ''}">${esc(c)}</th>`).join('') + '</tr></thead><tbody>';
+  const caption = o.caption ?? `이 단계의 표 · ${rows.length}행`;
+  let h = '<div class="tblwrap" tabindex="0" role="group" aria-label="SQL 결과 표 영역">';
+  h += `<table class="rt"><caption class="tcap">${caption}</caption><thead><tr>` +
+    (o.lead ? `<th scope="col" class="lead">${o.leadHead || '판정'}</th>` : '') +
+    cols.map((c, j) => `<th scope="col" class="${o.colClass ? o.colClass(j) : ''}">${esc(c)}</th>`).join('') + '</tr></thead><tbody>';
   rows.slice(0, MAX).forEach((r, i) => {
     if (o.before) h += o.before(i, r) || '';
     h += `<tr class="${o.rowClass ? o.rowClass(i, r) : ''}">` + (o.lead ? `<td class="lead">${o.lead(i, r)}</td>` : '') +
@@ -331,7 +333,7 @@ function buildSelectSteps(db, text) {
   const setOps = cls.filter(c => ['UNION', 'INTERSECT', 'EXCEPT', 'MINUS'].includes(c.kw));
   if (get('WITH')) {
     const r = q(db, text);
-    steps.push({ label: '결과', title: 'WITH (CTE) 쿼리 결과', desc: 'WITH 절은 이름 붙인 임시 결과(CTE)를 먼저 만들고 본 쿼리에서 테이블처럼 써요. 이 도구는 WITH 쿼리의 최종 결과만 보여줘요.', body: tableHtml(r.columns, r.rows), hl: null });
+    steps.push({ label: '결과', title: `WITH (CTE) · 결과 ${r.rows.length}행`, desc: 'WITH 절은 이름 붙인 임시 결과(CTE)를 먼저 만들고 본 쿼리에서 테이블처럼 써요. 이 도구는 WITH 쿼리의 최종 결과만 보여줘요.', body: tableHtml(r.columns, r.rows), hl: null });
     return steps;
   }
   if (setOps.length) {
@@ -353,7 +355,7 @@ function buildSelectSteps(db, text) {
       'EXCEPT': '첫 결과에서 두 번째 결과에 있는 행을 <b>빼요</b> (차집합, 오라클의 MINUS).',
       'MINUS': '첫 결과에서 두 번째 결과에 있는 행을 <b>빼요</b> (차집합).',
     }[op] || '';
-    steps.push({ label: op, title: `${op} — 결과 합치기`, desc: `${explain} 최종 <b>${r.rows.length}행</b>.`, body: tableHtml(r.columns, r.rows), hl: [setOps[0].start, setOps[0].bodyStart], final: true });
+    steps.push({ label: op, title: `${op} · 결과 ${r.rows.length}행`, desc: `${explain} 최종 <b>${r.rows.length}행</b>.`, body: tableHtml(r.columns, r.rows), hl: [setOps[0].start, setOps[0].bodyStart], final: true });
     return steps;
   }
 
@@ -365,7 +367,7 @@ function buildSelectSteps(db, text) {
 
   if (!F) {
     const r = q(db, text);
-    steps.push({ label: 'SELECT', title: 'SELECT — 값 계산', desc: 'FROM 절이 없어서 SELECT 절의 식을 바로 계산해요.', body: tableHtml(r.columns, r.rows), hl: hl(S), final: true });
+    steps.push({ label: 'SELECT', title: `SELECT · ${r.rows.length}행 · ${r.columns.length}열`, desc: 'FROM 절이 없어서 SELECT 절의 식을 바로 계산해요.', body: tableHtml(r.columns, r.rows), hl: hl(S), final: true });
     return steps;
   }
 
@@ -400,9 +402,9 @@ function buildSelectSteps(db, text) {
     const caps = tinfo.map(t => (t.err ? `<div class="tblwrap"><div class="tcap">${esc(t.name)}</div><span class="noc">${esc(t.err)}</span></div>` :
       tableHtml(t.columns, t.rows, { caption: `${esc(t.name)}${t.alias ? ` <span class="alias">별칭 ${esc(t.alias)}</span>` : ''} · ${t.rows.length}행` })));
     const desc = refs.length === 1
-      ? `SQL은 적힌 순서(SELECT부터)가 아니라 <b>FROM부터</b> 실행돼요. 먼저 <code>${esc(refs[0].name)}</code> 테이블의 행 <b>${R.rows.length}개</b>를 모두 가져와요.`
-      : `SQL은 <b>FROM부터</b> 실행돼요. 먼저 사용할 테이블 ${refs.length}개를 가져와요.`;
-    steps.push({ label: 'FROM', title: 'FROM — 테이블 가져오기', desc, body: `<div class="tables-row">${caps.join('')}</div>`, hl: hl(F) });
+      ? `SQL의 논리적 처리에서는 <b>FROM부터</b> 테이블을 읽어요. 먼저 <code>${esc(refs[0].name)}</code> 테이블의 행 <b>${R.rows.length}개</b>를 모두 가져와요.`
+      : `SQL의 논리적 처리에서는 <b>FROM부터</b> 테이블을 읽어요. 먼저 사용할 테이블 ${refs.length}개를 가져와요.`;
+    steps.push({ label: 'FROM', title: `FROM · ${tinfo.length}개 테이블`, desc, body: `<div class="tables-row">${caps.join('')}</div>`, hl: hl(F) });
   }
 
   // 2) JOIN
@@ -427,7 +429,7 @@ function buildSelectSteps(db, text) {
     const nullpad = r => groupsOfCols.some(([a, b]) => r.slice(a, b).every(v => v === null));
     const anyPad = groupsOfCols.length && R.rows.some(nullpad);
     steps.push({
-      label: 'JOIN', title: 'JOIN — 테이블 합치기', desc: desc + (anyPad ? '<div class="legend-inline"><span class="swatch sql-null-swatch"></span>보라색 행 = 짝이 없어서 NULL로 채워진 행</div>' : ''),
+      label: 'JOIN', title: `JOIN · ${R.rows.length}행`, desc: desc + (anyPad ? '<div class="legend-inline"><span class="swatch sql-null-swatch"></span>보라색 행 = 짝이 없어서 NULL로 채워진 행</div>' : ''),
       body: tableHtml(headers, R.rows, { rowClass: (i, r) => (groupsOfCols.length && nullpad(r) ? 'nullpad' : '') }), hl: hl(F),
     });
   }
@@ -442,7 +444,7 @@ function buildSelectSteps(db, text) {
     else if (/\(\s*SELECT\b/i.test(Wc.body)) tip = '<span class="tip">괄호 안의 서브쿼리가 먼저 계산되고, 그 값으로 각 행을 비교해요.</span>';
     else if (/\bNOT\s+IN\b/i.test(Wc.body)) tip = '<span class="tip">NOT IN 목록에 NULL이 섞여 있으면 결과가 0행이 돼요 — SQLD 단골 함정!</span>';
     steps.push({
-      label: 'WHERE', title: 'WHERE — 조건에 맞는 행만 남기기',
+      label: 'WHERE', title: `WHERE · ${R.rows.length}행 중 ${Wr.rows.length}행 유지`,
       desc: `조건 <code>${esc(Wc.body)}</code>을(를) <b>한 행씩</b> 검사해요. <b class="okc">✔ ${Wr.rows.length}행 통과</b>, <b class="noc">✘ ${R.rows.length - Wr.rows.length}행 제외</b>.${tip}`,
       body: tableHtml(headers, R.rows, { lead: i => (kept[i] ? '✔' : '✘'), rowClass: i => (kept[i] ? 'keep' : 'drop') }), hl: hl(Wc),
     });
@@ -460,7 +462,7 @@ function buildSelectSteps(db, text) {
     const sizes = [];
     gidx.forEach(g => { sizes[g] = (sizes[g] || 0) + 1; });
     steps.push({
-      label: 'GROUP BY', title: 'GROUP BY — 같은 값끼리 묶기',
+      label: 'GROUP BY', title: `GROUP BY · ${gi + 1}개 그룹`,
       desc: `<code>${esc(Gc.body)}</code> 값이 같은 행끼리 묶어서 <b>${gi + 1}개 그룹</b>을 만들어요. 이제부터는 행 하나하나가 아니라 <b>그룹 단위</b>로 처리돼요.`,
       body: tableHtml(headers, rows, {
         rowClass: i => `g${gidx[i] % 8}`,
@@ -472,7 +474,7 @@ function buildSelectSteps(db, text) {
   }, 'GROUP BY', Gc);
   else if (hasAgg) {
     steps.push({
-      label: '집계', title: '집계 — 전체를 하나의 그룹으로',
+      label: '집계', title: `집계 · ${Frows.length}행을 1개 그룹으로`,
       desc: `GROUP BY는 없지만 SELECT에 집계 함수(COUNT, SUM, AVG…)가 있어서 <b>남은 ${Frows.length}행 전체를 하나의 그룹</b>으로 보고 계산해요. 그래서 결과는 1행이 돼요.<span class="tip">집계 함수는 NULL을 빼고 계산해요. 단, COUNT(*)는 NULL이 있는 행도 셉니다.</span>`,
       body: tableHtml(headers, Frows, { rowClass: () => 'g0', before: i => (i === 0 ? `<tr class="ghead g0"><td colspan="${headers.length}">그룹 1 · (전체) · ${Frows.length}행</td></tr>` : '') }),
       hl: hl(S),
@@ -487,7 +489,7 @@ function buildSelectSteps(db, text) {
     const keep = hq.rows.map(r => r[r.length - 1] === 1);
     const nk = keep.filter(Boolean).length;
     steps.push({
-      label: 'HAVING', title: 'HAVING — 조건에 맞는 그룹만 남기기',
+      label: 'HAVING', title: `HAVING · ${keep.length}개 그룹 중 ${nk}개 유지`,
       desc: `그룹마다 조건 <code>${esc(Hc.body)}</code>을 검사해요. <b class="okc">✔ ${nk}개 그룹 통과</b>, <b class="noc">✘ ${keep.length - nk}개 그룹 제외</b>.<span class="tip">WHERE는 그룹을 만들기 <b>전에 행</b>을 거르고, HAVING은 그룹을 만든 <b>뒤에 그룹</b>을 걸러요. 그래서 집계 함수 조건은 HAVING에만 쓸 수 있어요.</span>`,
       body: tableHtml(cols.length ? cols : ['(그룹)'], hq.rows.map(r => (cols.length ? r.slice(0, -1) : ['전체'])), { lead: i => (keep[i] ? '✔' : '✘'), rowClass: i => (keep[i] ? 'keep' : 'drop') }),
       hl: hl(Hc),
@@ -506,7 +508,7 @@ function buildSelectSteps(db, text) {
     if (/\bOVER\s*\(/i.test(selectBody)) desc += '<span class="tip"><b>윈도우 함수(OVER)</b>는 WHERE·GROUP BY·HAVING이 모두 끝난 뒤, 이 SELECT 단계에서 계산돼요. 행 수는 줄지 않아요.</span>';
     if (/\bAS\b/i.test(maskTop(selectBody))) desc += '<span class="tip">별칭(AS)은 이 SELECT 단계에서 만들어져요. 그래서 먼저 실행되는 WHERE에서는 못 쓰고, 나중에 실행되는 ORDER BY에서는 쓸 수 있어요.</span>';
     if (/\+|-|\*|\//.test(maskTop(selectBody)) && Sres.rows.some(r => r.includes(null))) desc += '<span class="tip">NULL과 계산하면(NULL + 100) 결과도 NULL이에요. NVL(컬럼, 0)로 바꿔서 계산하세요.</span>';
-    steps.push({ label: 'SELECT', title: 'SELECT — 컬럼 고르기 · 계산', desc, body: tableHtml(Sres.columns, Sres.rows), hl: hl(S) });
+    steps.push({ label: 'SELECT', title: `SELECT · ${Sres.rows.length}행 · ${Sres.columns.length}열`, desc, body: tableHtml(Sres.columns, Sres.rows), hl: hl(S) });
   }, 'SELECT', S);
 
   // 7) DISTINCT
@@ -514,7 +516,7 @@ function buildSelectSteps(db, text) {
     const seen = new Set();
     const keep = Srows.map(r => { const k = JSON.stringify(r); if (seen.has(k)) return false; seen.add(k); return true; });
     steps.push({
-      label: 'DISTINCT', title: 'DISTINCT — 중복 행 제거',
+      label: 'DISTINCT', title: `DISTINCT · ${Srows.length}행 → ${seen.size}행`,
       desc: `완전히 똑같은 행은 하나만 남겨요. ${Srows.length}행 → <b>${seen.size}행</b>.`,
       body: tableHtml(Scols, Srows, { lead: i => (keep[i] ? '✔' : '중복'), rowClass: i => (keep[i] ? 'keep' : 'drop') }), hl: [S.bodyStart, S.bodyStart + 9],
     });
@@ -534,7 +536,7 @@ function buildSelectSteps(db, text) {
     });
     const parts = items.map(it => `<code>${esc(it.expr)}</code> ${it.desc ? '<b>내림차순</b>(큰 값 → 작은 값)' : '<b>오름차순</b>(작은 값 → 큰 값)'}`);
     steps.push({
-      label: 'ORDER BY', title: 'ORDER BY — 정렬',
+      label: 'ORDER BY', title: `ORDER BY · ${Ores.rows.length}행 정렬`,
       desc: `${parts.join(', 그다음 ')}으로 정렬해요.${items.length > 1 ? ' 앞 기준이 같은 행끼리만 다음 기준으로 비교해요.' : ''} ORDER BY는 거의 <b>마지막</b>에 실행돼서 SELECT의 별칭을 쓸 수 있어요.<span class="tip">NULL 정렬 위치가 DB마다 달라요: 오라클은 NULL을 <b>가장 큰 값</b>으로, SQLite·SQL Server는 <b>가장 작은 값</b>으로 취급해요.</span>`,
       body: tableHtml(Ores.columns, Ores.rows, { colClass: j => (sortCols.has(j) ? 'sortcol' : '') }), hl: hl(Oc),
     });
@@ -543,7 +545,7 @@ function buildSelectSteps(db, text) {
   // 9) LIMIT
   if (Lc) tryStep(() => {
     const r = q(db, text);
-    steps.push({ label: 'LIMIT', title: 'LIMIT — 앞에서부터 일부만', desc: `정렬된 결과에서 <code>${esc(Lc.body)}</code>만큼만 남겨요. (오라클에서는 ROWNUM 또는 FETCH FIRST N ROWS ONLY)`, body: tableHtml(r.columns, r.rows), hl: hl(Lc) });
+    steps.push({ label: 'LIMIT', title: `LIMIT · ${r.rows.length}행 유지`, desc: `정렬된 결과에서 <code>${esc(Lc.body)}</code>만큼만 남겨요. (오라클에서는 ROWNUM 또는 FETCH FIRST N ROWS ONLY)`, body: tableHtml(r.columns, r.rows), hl: hl(Lc) });
   }, 'LIMIT', Lc);
 
   return steps;
@@ -574,7 +576,7 @@ function buildDmlSteps(db, text, kind) {
     targets = new Set(q(db, `SELECT rowid FROM ${table}${where ? ' WHERE ' + where : ''}`).rows.map(r => r[0]));
     const verb = kind === 'UPDATE' ? '수정' : '삭제';
     steps.push({
-      label: 'WHERE', title: `WHERE — ${verb}할 행 찾기`,
+      label: 'WHERE', title: `WHERE · ${targets.size}행 ${verb} 대상`,
       desc: where ? `조건 <code>${esc(where)}</code>에 맞는 <b>${targets.size}행</b>이 ${verb} 대상이에요 (노란색).` : `<b class="noc">⚠️ WHERE가 없어서 모든 행(${targets.size}행)이 ${verb} 대상이에요!</b>`,
       body: tableHtml(cols, strip(before.rows), { rowClass: (i, r) => (targets.has(before.rows[i][0]) ? (kind === 'DELETE' ? 'drop' : 'target') : '') }),
       hl: wi >= 0 ? [wi, text.length] : null,
@@ -589,14 +591,14 @@ function buildDmlSteps(db, text, kind) {
     const si = m.search(/\bSET\b/i);
     const setBody = text.slice(si + 3, wi >= 0 ? wi : text.length).trim();
     steps.push({
-      label: 'SET', title: 'SET — 값 바꾸기 (결과)', desc: `<code>${esc(setBody)}</code>로 값을 바꿨어요. 바뀐 칸이 진하게 표시돼요. (<b>${changes}행</b> 변경)`,
+      label: 'SET', title: `SET · ${changes}행 변경`, desc: `<code>${esc(setBody)}</code>로 값을 바꿨어요. 바뀐 칸이 진하게 표시돼요. (<b>${changes}행</b> 변경)`,
       body: tableHtml(cols, strip(after.rows), { cellClass: (i, j, v) => { const b = bmap.get(after.rows[i][0]); return b && JSON.stringify(b[j + 1]) !== JSON.stringify(v) ? 'chg' : ''; } }),
       hl: si >= 0 ? [si, wi >= 0 ? wi : text.length] : null, final: true,
     });
   } else if (kind === 'DELETE') {
-    steps.push({ label: '결과', title: 'DELETE 후', desc: `<b>${changes}행</b>이 삭제되어 ${after.rows.length}행이 남았어요.<span class="tip">DELETE는 행만 지우고 롤백할 수 있어요. TRUNCATE는 전체를 지우고(롤백 불가·DDL), DROP은 테이블 자체를 없애요.</span>`, body: tableHtml(cols, strip(after.rows)), hl: null, final: true });
+    steps.push({ label: '결과', title: `DELETE · ${changes}행 삭제`, desc: `<b>${changes}행</b>이 삭제되어 ${after.rows.length}행이 남았어요.<span class="tip">DELETE는 행만 지우고 롤백할 수 있어요. TRUNCATE는 전체를 지우고(롤백 불가·DDL), DROP은 테이블 자체를 없애요.</span>`, body: tableHtml(cols, strip(after.rows)), hl: null, final: true });
   } else {
-    steps.push({ label: '결과', title: 'INSERT 후', desc: `새 행 <b>${changes}개</b>가 추가됐어요 (초록색).`, body: tableHtml(cols, strip(after.rows), { rowClass: (i, r) => (bmap.has(after.rows[i][0]) ? '' : 'newrow') }), hl: null, final: true });
+    steps.push({ label: '결과', title: `INSERT · ${changes}행 추가`, desc: `새 행 <b>${changes}개</b>가 추가됐어요 (초록색).`, body: tableHtml(cols, strip(after.rows), { rowClass: (i, r) => (bmap.has(after.rows[i][0]) ? '' : 'newrow') }), hl: null, final: true });
   }
   return steps;
 }
@@ -629,50 +631,65 @@ function initSql() {
     sqlRun();
   });
   $('#sql-run').addEventListener('click', sqlRun);
+  $('#sql-fix-code').addEventListener('click', event => {
+    const setup = event.currentTarget.dataset.editor === 'sql-setup';
+    if (setup) $('#sql-setup-box').open = true;
+    $('#' + event.currentTarget.dataset.editor).focus();
+  });
   $('#sql-prev').addEventListener('click', () => sqlGo(SQLV.idx - 1));
   $('#sql-next').addEventListener('click', () => sqlGo(SQLV.idx + 1));
+  // 입력칸 밖이면 페이지 어디서든 ← → 로 단계 이동 (예전 전역 단축키 유지)
+  document.addEventListener('keydown', sqlKey);
   sqlNavState();
 }
 
-window.sqlKey = e => {
-  if (!SQLV.steps.length) return;
+function sqlKey(e) {
+  if (currentTab !== 'sql' || !SQLV.steps.length || e.defaultPrevented || e.altKey || e.ctrlKey || e.metaKey) return;
+  // 결과 표 영역(.tblwrap)에 포커스가 있으면 방향키는 표 가로 스크롤에 양보
+  if (!CodeVisualizer.player.shortcutTarget(e.target, e.key) || e.target.closest?.('.tblwrap')) return;
   if (e.key === 'ArrowRight') { e.preventDefault(); sqlGo(SQLV.idx + 1); }
   if (e.key === 'ArrowLeft') { e.preventDefault(); sqlGo(SQLV.idx - 1); }
-};
+}
 
-function sqlShowError(title, msg) {
+function sqlShowError(title, msg, editor = null) {
   SQLV.steps = [];
   $('#sql-chips').innerHTML = '';
   $('#sql-order-ref').textContent = '';
   $('#sql-step-title').innerHTML = '';
   $('#sql-step-desc').innerHTML = '';
-  $('#sql-step-body').innerHTML = `<div class="errbox"><b>${esc(title)}</b><br>${esc(msg)}</div>`;
+  $('#sql-step-body').textContent = '';
+  setStatus(title, 'bad', esc(msg), 'sql');
+  if (editor) {
+    const fix = $('#sql-fix-code');
+    fix.dataset.editor = editor;
+    fix.textContent = editor === 'sql-setup' ? '✎ 테이블 설정 수정' : '✎ 쿼리 수정';
+    fix.classList.remove('hidden');
+  }
   sqlNavState();
 }
 
 async function sqlRun() {
   let SQL;
-  setStatus('SQL 엔진 준비 중…', 'busy');
+  setStatus('SQL 엔진 준비 중…', 'busy', '', 'sql');
   try { SQL = await loadSqlLib(); } catch (e) {
-    setStatus('SQL 엔진 로드 실패', 'bad');
     sqlShowError('SQL 엔진을 불러오지 못했어요.', e.message || String(e));
     return;
   }
   const db = new SQL.Database();
+  setStatus('SQL 실행 중…', 'busy', '', 'sql');
   try {
     registerOracleFns(db);
     try { db.exec($('#sql-setup').value); } catch (e) {
-      setStatus('테이블/데이터 SQL 오류', 'bad');
-      sqlShowError('① 테이블 & 데이터 SQL에 오류가 있어요.', e.message);
+      sqlShowError('① 테이블 & 데이터 SQL에 오류가 있어요.', e.message, 'sql-setup');
       return;
     }
     try { db.exec("CREATE TABLE IF NOT EXISTS DUAL (DUMMY TEXT); INSERT INTO DUAL SELECT 'X' WHERE NOT EXISTS (SELECT 1 FROM DUAL);"); } catch (e) { /* 무시 */ }
 
     const raw = $('#sql-code').value;
     const stmts = splitStatements(raw);
-    if (!stmts.length) { sqlShowError('쿼리가 비어 있어요.', ''); setStatus(''); return; }
+    if (!stmts.length) { sqlShowError('쿼리가 비어 있어요.', '', 'sql-code'); return; }
     for (const s of stmts.slice(0, -1)) {
-      try { db.exec(s.clean); } catch (e) { setStatus('쿼리 오류', 'bad'); sqlShowError('앞쪽 문장 실행 중 오류: ' + s.clean.slice(0, 60), e.message); return; }
+      try { db.exec(s.clean); } catch (e) { sqlShowError('앞쪽 문장 실행 중 오류: ' + s.clean.slice(0, 60), e.message, 'sql-code'); return; }
     }
     let { clean, raw: shown } = stmts[stmts.length - 1];
     let minusNote = '';
@@ -696,11 +713,10 @@ async function sqlRun() {
         steps = [{ label: '실행', title: `${kind} 실행 완료`, desc: '이 문장은 단계별 시각화 대상이 아니라 실행만 했어요. 현재 테이블 목록이에요.', body: tableHtml(t.columns, t.rows), hl: null, final: true }];
       }
     } catch (e) {
-      setStatus('쿼리 오류', 'bad');
       let msg = e.message;
       if (/ROWNUM/i.test(msg)) msg += ' → SQLite에는 ROWNUM이 없어요. 맨 끝에 LIMIT N 을 쓰거나 ROW_NUMBER() OVER (...) 를 써 보세요.';
       else if (/\(\+\)|near "\+"/.test(msg) || /\(\+\)/.test(clean)) msg += ' → 오라클의 (+) 조인은 지원하지 않아요. LEFT JOIN ... ON 으로 바꿔 주세요.';
-      sqlShowError('쿼리 오류', msg);
+      sqlShowError('쿼리 오류', msg, 'sql-code');
       SQLV.raw = shown;
       $('#sql-query').innerHTML = hlSql(shown);
       return;
@@ -710,20 +726,21 @@ async function sqlRun() {
     SQLV.raw = shown;
     SQLV.kind = kind;
     $('#sql-order-ref').innerHTML = kind === 'SELECT'
-      ? `작성 순서: SELECT → FROM → WHERE → GROUP BY → HAVING → ORDER BY &nbsp;|&nbsp; <b>실제 실행 순서 ↓</b>${minusNote}`
+      ? `작성 순서: SELECT → FROM → WHERE → GROUP BY → HAVING → ORDER BY &nbsp;|&nbsp; <b>SQL의 논리적 처리 순서 ↓</b>${minusNote}`
       : `<b>실행 과정 ↓</b>${minusNote}`;
     $('#sql-chips').innerHTML = steps.map((s, i) => `${i ? '<span class="chip-arrow">→</span>' : ''}<button class="chip" data-i="${i}"><span class="n">${i + 1}</span>${esc(s.label)}</button>`).join('');
     $$('#sql-chips .chip').forEach(c => c.addEventListener('click', () => sqlGo(+c.dataset.i)));
-    setStatus(`SQL ${steps.length}단계`, 'ok');
-    sqlGo(0);
+    setStatus(`SQL 기록 완료 · ${steps.length}단계`, 'ok', '', 'sql');
+    sqlGo(0, false);
   } finally {
     db.close();
   }
 }
 
-function sqlGo(i) {
+function sqlGo(i, manual = true) {
   if (!SQLV.steps.length) return;
   i = Math.max(0, Math.min(SQLV.steps.length - 1, i));
+  const moved = i !== SQLV.idx;
   SQLV.idx = i;
   const st = SQLV.steps[i];
   const raw = SQLV.raw;
@@ -733,12 +750,24 @@ function sqlGo(i) {
   } else {
     $('#sql-query').innerHTML = hlSql(raw);
   }
-  $$('#sql-chips .chip').forEach((c, k) => { c.classList.toggle('active', k === i); c.classList.toggle('done', k < i); });
+  const chips = $('#sql-chips');
+  $$('.chip', chips).forEach((chip, index) => {
+    const active = index === i;
+    chip.classList.toggle('active', active);
+    chip.classList.toggle('done', index < i);
+    if (active) {
+      chip.setAttribute('aria-current', 'step');
+      const item = chip.getBoundingClientRect(), strip = chips.getBoundingClientRect();
+      if (item.left < strip.left) chips.scrollLeft += item.left - strip.left - 8;
+      if (item.right > strip.right) chips.scrollLeft += item.right - strip.right + 8;
+    } else chip.removeAttribute('aria-current');
+  });
   $('#sql-step-title').innerHTML = `<span class="snum">${i + 1}</span>${esc(st.title)}${st.final ? '<span class="final-badge">최종 결과</span>' : ''}`;
   $('#sql-step-desc').innerHTML = st.desc;
   $('#sql-step-body').innerHTML = st.body;
   $('.sql-step').scrollTop = 0;
   sqlNavState();
+  if (manual && moved) announce(`SQL ${i + 1} / ${SQLV.steps.length}단계 · ${st.title}`);
 }
 
 function sqlNavState() {
@@ -766,4 +795,4 @@ function hlSql(s) {
   return out + esc(s.slice(last));
 }
 
-initSql();
+if (typeof document !== 'undefined') initSql();

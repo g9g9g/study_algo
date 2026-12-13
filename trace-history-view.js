@@ -99,7 +99,8 @@ globalThis.CodeVisualizer ??= {};
     if (all.slice(0, visible).some(item => item.segment > 0)) summary.push('⏩ 기록 공백 뒤의 호출은 새 구간으로 시작해요');
     if (hidden) summary.push('행이 많아 ' + hidden + '개는 생략 (접어서 줄여 보세요)');
     note(info, summary.join(' · '));
-    note(info, '굵게 = 지금 실행 중인 함수 · 파랑 = 지금 쌓여 있는 호출 · 괄호 안 = 그 호출을 처음 기록한 단계의 지역 변수 값 · 줄을 누르면 그 호출이 시작된 단계로 이동해요');
+    note(info, '▶ 현재 호출', 'key-call');
+    note(info, '괄호 안은 처음 기록한 지역 변수 값 · 줄을 누르면 호출이 처음 기록된 단계로 이동해요');
   }
 
   function callRow(session, history, activation, level, childCount, open, i, active, current) {
@@ -121,6 +122,7 @@ globalThis.CodeVisualizer ??= {};
     const call = el('span', { class: 'ct-call' });
     call.append(el('span', { class: 'ct-name' }, shortName(activation.name)), el('span', { class: 'ct-args' }, '(' + args + ')'));
     row.append(toggle, call);
+    if (current) row.append(el('span', { class: 'ct-badge key-call' }, '▶ 현재 호출'));
     if (activation.recursion) {
       row.append(el('span', { class: 'ct-badge' }, activation.recursion === 'direct' ? '재귀' : '상호 재귀'));
     }
@@ -166,6 +168,30 @@ globalThis.CodeVisualizer ??= {};
     return series;
   }
 
+  function timelineValue(series, run, step, gap) {
+    const value = !series || step < series.from ? '아직 값 없음'
+      : step > series.to ? '호출이 끝남'
+      : run?.value != null ? '= ' + run.text
+      : run?.text ? '= ' + run.text + ' (숫자 아님)' : '이 단계에는 값 없음';
+    return gap ? '기록 생략 뒤 · ' + value : value;
+  }
+
+  function timelineSeries(series, gaps) {
+    const runs = [];
+    for (const run of series.runs) {
+      let start = run.start;
+      for (let step = run.start + 1; step <= run.end; step++) {
+        if (!gaps.has(step)) continue;
+        runs.push({ ...run, start, end: step - 1, breakBefore: run.breakBefore || start !== run.start });
+        start = step;
+      }
+      runs.push({ ...run, start, breakBefore: run.breakBefore || start !== run.start || gaps.has(start) });
+    }
+    return { ...series, runs };
+  }
+
+  Object.assign(visual, { timelineValue, timelineSeries });
+
   function renderTimeline({ session, tools, stage, info }) {
     const history = historyOf(session);
     const trace = session.trace;
@@ -204,6 +230,7 @@ globalThis.CodeVisualizer ??= {};
     }
 
     const total = trace.steps.length;
+    const gaps = new Set(trace.steps.flatMap((step, i) => CodeVisualizer.player.gapBefore(step, trace.steps[i - 1]) ? [i] : []));
     const width = Math.max(240, (stage.clientWidth || 560) - 150);
     const x = step => (step / Math.max(1, total)) * width;
     const cursors = [];
@@ -220,21 +247,27 @@ globalThis.CodeVisualizer ??= {};
       });
       const current = el('div', { class: 'tl-value' });
       head.append(el('div', { class: 'tl-label', title: pin.label }, pin.label), current, remove);
-      const chart = svg('svg', { class: 'tl-chart', width, height: CHART.h, viewBox: `0 0 ${width} ${CHART.h}`, role: 'img',
-        'aria-label': pin.label + ' 값 변화' });
+      const chart = svg('svg', { class: 'tl-chart', width, height: CHART.h, viewBox: `0 0 ${width} ${CHART.h}`,
+        role: series ? 'slider' : 'img', tabindex: series ? '0' : null, 'aria-label': pin.label + ' 값 변화 단계',
+        'aria-describedby': series ? 'py-timeline-help' : null,
+        'aria-valuemin': series ? series.from + 1 : null, 'aria-valuemax': series ? series.to + 1 : null });
       const lo = series?.min ?? 0, hi = series?.max ?? 1;
       const span = hi - lo || 1;
       const y = value => hi === lo ? CHART.h / 2 : CHART.pad + (1 - (value - lo) / span) * (CHART.h - CHART.pad * 2);
       if (series) {
         chart.append(svg('rect', { x: x(series.from), y: 0, width: Math.max(1, x(series.to + 1) - x(series.from)),
           height: CHART.h, class: 'tl-life' }));
-        for (const run of series.runs) {
-          if (run.breakBefore) chart.append(svg('line', { x1: x(run.start), x2: x(run.start), y1: 0, y2: CHART.h, class: 'tl-gap' }));
-        }
-        for (const points of H.downsample(series, 0, total - 1, Math.max(20, Math.floor(width / 2)))) {
+        const gapPath = [...gaps].filter(step => step >= series.from && step <= series.to)
+          .map(step => `M${x(step)},0 V${CHART.h}`).join(' ');
+        if (gapPath) chart.append(svg('path', { d: gapPath, class: 'tl-gap' }));
+        for (const points of H.downsample(timelineSeries(series, gaps), 0, total - 1, Math.max(20, Math.floor(width / 2)))) {
           let d = '';
           points.forEach((point, k) => {
-            d += k ? ` H${x(point.x).toFixed(1)} V${y(point.y).toFixed(1)}` : `M${x(point.x).toFixed(1)},${y(point.y).toFixed(1)}`;
+            const margin = Math.min(2, x(1) / 4);
+            const offset = gaps.has(point.x) ? (k === 0 ? margin : k === points.length - 1 ? -margin : 0) : 0;
+            const px = (x(point.x) + offset).toFixed(1);
+            const py = y(point.y).toFixed(1);
+            d += k ? ` H${px} V${py}` : `M${px},${py}`;
           });
           chart.append(svg('path', { d, class: 'tl-line' }));
         }
@@ -252,14 +285,23 @@ globalThis.CodeVisualizer ??= {};
         const step = H.stepAtX(event.clientX - rect.left, rect.width, 0, total - 1);
         session.goTo(Math.min(series.to, Math.max(series.from, step)));
       });
+      chart.addEventListener('keydown', event => {
+        if (!series || event.altKey || event.ctrlKey || event.metaKey) return;
+        const target = { ArrowLeft: session.index - 1, ArrowRight: session.index + 1,
+          ArrowDown: session.index - 1, ArrowUp: session.index + 1,
+          Home: series.from, End: series.to }[event.key];
+        if (target === undefined) return;
+        event.preventDefault();
+        session.goTo(Math.min(series.to, Math.max(series.from, target)));
+      });
       row.append(head, chart);
       box.append(row);
-      cursors.push({ series, cursor, dot, current, y });
+      cursors.push({ chart, series, cursor, dot, current, y });
     }
     stage.append(box);
 
     const move = step => {
-      for (const { series, cursor, dot, current, y } of cursors) {
+      for (const { chart, series, cursor, dot, current, y } of cursors) {
         cursor.setAttribute('x1', x(step + 0.5));
         cursor.setAttribute('x2', x(step + 0.5));
         const run = series && step >= series.from && step <= series.to ? H.valueAt(series, step) : null;
@@ -270,14 +312,17 @@ globalThis.CodeVisualizer ??= {};
         } else {
           dot.style.display = 'none';
         }
-        current.textContent = !series || step < series.from ? '아직 없음'
-          : step > series.to ? '호출이 끝남'
-          : run?.value != null ? '= ' + run.text
-          : run?.text ? '= ' + run.text + ' (그래프에는 안 그림)' : '이 단계에는 없음';
+        current.textContent = timelineValue(series, run, step, gaps.has(step));
+        current.title = current.textContent;
+        if (series) {
+          chart.setAttribute('aria-valuenow', Math.min(series.to, Math.max(series.from, step)) + 1);
+          chart.setAttribute('aria-valuetext', (step + 1) + '단계 · ' + current.textContent);
+        }
       }
     };
     move(i);
-    note(info, 'X = 기록된 단계 (1–' + total + '), Y = 값 · 다음 값으로 바뀔 때까지 계단처럼 유지 · 끊긴 곳 = 변수가 없거나 숫자가 아니거나 기록 공백 · 그래프를 누르면 그 단계로 이동');
+    info.append(el('div', { id: 'py-timeline-help' }, '← → 이전·다음 단계 · Home/End 처음·끝 · ┆ 기록 생략 · 선 없음은 값 없음 또는 숫자 아님'));
+    note(info, '가로축: 기록된 단계 (1–' + total + ') · 세로축: 변수값');
     note(info, '값은 각 단계가 기록된 순간의 값이에요 (줄 단계는 그 줄을 실행하기 직전). 재귀 함수의 지역 변수는 호출마다 따로예요.');
     // Scrubbing only moves the cursor and the value labels.
     return {

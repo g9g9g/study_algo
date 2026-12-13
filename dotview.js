@@ -207,13 +207,18 @@ function dotInit(refresh) {
 
 function dotSetMode(mode, refresh) {
   DOT.on = mode === 'dot';
-  $$('.vizmode button').forEach(b => b.classList.toggle('on', b.dataset.vm === mode));
+  $$('.vizmode button').forEach(button => {
+    const active = button.dataset.vm === mode;
+    button.classList.toggle('on', active);
+    button.setAttribute('aria-pressed', String(active));
+  });
+  $('#py-dot-summary').classList.toggle('hidden', !DOT.on);
   $('#py-viz').classList.toggle('hidden', DOT.on);
   $('#py-dot').classList.toggle('hidden', !DOT.on);
   $('#py-viz-title').textContent = DOT.on ? '도트 무대' : '메모리 상태';
   $('#py-viz-sub').textContent = DOT.on
-    ? '캐릭터 = 인덱스 위치 · 오른쪽 탑 = 호출 스택 · 노란 칸 = 방금 바뀐 값'
-    : '왼쪽: 변수(함수 호출마다 프레임) · 오른쪽: 리스트·딕셔너리 같은 객체 · 노란색 = 방금 바뀐 값';
+    ? '캐릭터 = 인덱스 위치 · 오른쪽 탑 = 호출 스택(call stack) · 노란 칸 = 값 변경'
+    : '왼쪽: 프레임(호출별 변수 공간) · 오른쪽: 객체';
   if (DOT.on) {
     dotResize();
     refresh();
@@ -240,6 +245,7 @@ function dotResize() {
 function dotIdle() {
   DOT.view = null;
   DOT.idleT0 = performance.now();
+  $('#py-dot-summary').textContent = '실행 기록이 생기면 코드 줄, 인덱스와 호출 스택이 여기에 표시돼요.';
 }
 
 /** pyGo 에서 단계가 바뀔 때마다 호출 */
@@ -251,7 +257,9 @@ function dotRender(trace, code, i, jump = false) {
     DOT.view = null;
   }
   const plan = DOT.plan;
-  const nm = plan.norms[i], prev = i > 0 ? plan.norms[i - 1] : null;
+  const nm = plan.norms[i];
+  const gap = CodeVisualizer.player.gapBefore(trace.steps[i], trace.steps[i - 1]);
+  const prev = i > 0 && !gap ? plan.norms[i - 1] : null;
   const now = performance.now();
   const speed = +$('#py-speed').value || 800;
   const near = DOT.view && Math.abs(i - DOT.idx) === 1;
@@ -311,6 +319,16 @@ function dotRender(trace, code, i, jump = false) {
     const old = v.chars.get('*');
     targets.push({ id: '*', label: '', x: at >= 0 ? at : (old ? old.tx : 0), y: 0, pal: DOT_PAL[0] });
   }
+
+  const locations = targets.filter(target => target.label).map(target =>
+    target.label + ' = ' + (fv?.t === 'arr2' ? '(' + target.y + ', ' + target.x + ')' : target.x));
+  $('#py-dot-summary').textContent = [
+    nm.line == null ? '코드 줄 정보 없음' : nm.line + '번째 줄',
+    '인덱스: ' + (locations.join(', ') || '표시된 인덱스 없음'),
+    '호출 스택: ' + (nm.frames.join(' → ') || '호출 없음'),
+    v.changed.size ? '◆ 값 변경 ' + v.changed.size + '칸' : '',
+    gap ? '기록 생략 뒤의 상태' : ''
+  ].filter(Boolean).join(' · ');
 
   const next = new Map();
   for (const t of targets) {
