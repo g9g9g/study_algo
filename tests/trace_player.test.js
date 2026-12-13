@@ -13,11 +13,37 @@ for (const file of ['trace-model.js', 'trace-adapters.js', 'trace-player.js', 'd
 }
 const { player, normalizeTrace } = context.CodeVisualizer;
 const dotNorm = vm.runInContext('dotNorm', context);
+const plain = value => JSON.parse(JSON.stringify(value));
 
 test('player shows normalized stdout prefixes and all output at the final step', () => {
   const trace = { stdout: '😀\nlate', steps: [{ stdoutEnd: 2 }, { stdoutEnd: 3 }] };
   assert.equal(player.output(trace, 0), '😀');
   assert.equal(player.output(trace, 1), '😀\nlate');
+});
+
+test('stdout marks newly reached output, including the final unrecorded tail', () => {
+  const trace = {
+    stdout: 'first\nsecond\n',
+    steps: [{ stdoutEnd: 0 }, { stdoutEnd: 6 }, { stdoutEnd: 6 }, { stdoutEnd: 6 }]
+  };
+  assert.deepEqual(plain(player.outputState(trace, 0)), { text: '', error: '', hasNewOutput: false });
+  assert.deepEqual(plain(player.outputState(trace, 1, 0)), { text: 'first\n', error: '', hasNewOutput: true });
+  assert.equal(player.outputState(trace, 2, 1).hasNewOutput, false);
+  assert.equal(player.outputState(trace, 1, 3).hasNewOutput, false);
+  assert.equal(player.outputState(trace, 1, 1).hasNewOutput, false);
+  assert.deepEqual(plain(player.outputState(trace, 3, 2)), { text: trace.stdout, error: '', hasNewOutput: true });
+});
+
+test('output preview shows the last two lines or the opening line of an error', () => {
+  assert.equal(player.outputPreview('first\r\nsecond\r\nthird\r\n', ''), 'second\nthird');
+  assert.equal(player.outputPreview('one', ''), 'one');
+  assert.equal(player.outputPreview('one\ntwo', ''), 'one\ntwo');
+  assert.equal(player.outputPreview('', ''), '');
+  assert.equal(player.outputPreview('stdout', 'failure\r\nmore'), 'failure');
+  const trace = { stdout: '', steps: [{ event: 'exception', message: 'caught', stdoutEnd: 0 }, {}],
+    error: { message: 'stopped' } };
+  assert.equal(player.outputState(trace, 0).error, 'caught');
+  assert.equal(player.outputState(trace, 1).error, 'stopped');
 });
 
 test('description reports call growth from call frames and escapes errors', () => {

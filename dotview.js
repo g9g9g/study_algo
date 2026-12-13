@@ -201,33 +201,72 @@ function dotInit(refresh) {
   DOT.canvas = box.querySelector('canvas');
   DOT.ctx = DOT.canvas.getContext('2d');
   DOT.bubble = box.querySelector('.dot-bubble');
-  window.addEventListener('resize', () => { if (DOT.on) { dotResize(); } });
-  $$('.vizmode button').forEach(b => b.addEventListener('click', () => dotSetMode(b.dataset.vm, refresh)));
-}
+  new ResizeObserver(() => { if (DOT.on && box.clientWidth) dotResize(); }).observe(box);
+  const wide = matchMedia('(min-width: 1440px)');
+  const togetherButton = $('#py-view-together');
+  const buttons = $$('.vizmode button');
+  let mode = 'mem', together = false;
 
-function dotSetMode(mode, refresh) {
-  DOT.on = mode === 'dot';
-  $$('.vizmode button').forEach(button => {
-    const active = button.dataset.vm === mode;
-    button.classList.toggle('on', active);
-    button.setAttribute('aria-pressed', String(active));
-  });
-  $('#py-dot-summary').classList.toggle('hidden', !DOT.on);
-  $('#py-viz').classList.toggle('hidden', DOT.on);
-  $('#py-dot').classList.toggle('hidden', !DOT.on);
-  $('#py-viz-title').textContent = DOT.on ? '도트 무대' : '메모리 상태';
-  $('#py-viz-sub').textContent = DOT.on
-    ? '캐릭터 = 인덱스 위치 · 오른쪽 탑 = 호출 스택(call stack) · 노란 칸 = 값 변경'
-    : '왼쪽: 프레임(호출별 변수 공간) · 오른쪽: 객체';
-  if (DOT.on) {
-    dotResize();
-    refresh();
-    dotLoop();
-  } else {
-    cancelAnimationFrame(DOT.raf); DOT.raf = 0;
-    DOT.bubble.classList.add('hidden');
+  try {
+    const saved = JSON.parse(localStorage.getItem('cv-trace-layout'));
+    if (['mem', 'dot', 'structure'].includes(saved?.mode)) mode = saved.mode;
+    together = saved?.together === true;
+  } catch {}
+
+  function saveLayout() {
+    try { localStorage.setItem('cv-trace-layout', JSON.stringify({ mode, together })); } catch {}
+  }
+
+  function applyLayout(trigger) {
+    const structure = mode === 'structure';
+    const canSplit = structure && wide.matches;
+    const split = canSplit && together;
+    const useDot = mode === 'dot';
+    const dotChanged = DOT.on !== useDot;
+    const memory = $('#py-memory'), visual = $('#py-vpanel'), dotView = $('#py-dot-view');
+    const showMemory = mode === 'mem' || split;
+    const selected = [...buttons].find(button => button.dataset.vm === mode);
+    const active = document.activeElement;
+    if ((!canSplit && active === togetherButton) || (!structure && visual.contains(active)) ||
+        (!useDot && dotView.contains(active)) || (!showMemory && memory.contains(active))) {
+      (trigger ?? selected).focus({ preventScroll: true });
+    }
+    buttons.forEach(button => {
+      button.classList.toggle('on', button === selected);
+      button.setAttribute('aria-pressed', String(button === selected));
+    });
+    togetherButton.classList.toggle('hidden', !canSplit);
+    togetherButton.classList.toggle('on', split);
+    togetherButton.setAttribute('aria-pressed', String(split));
+    $('.workspace-views').classList.toggle('split', split);
+    memory.classList.toggle('hidden', !showMemory);
+    dotView.classList.toggle('hidden', !useDot);
+    CodeVisualizer.visual.setVisible(structure);
+
+    DOT.on = useDot;
+    if (dotChanged && DOT.on) {
+      dotResize();
+      dotLoop();
+    } else if (dotChanged) {
+      cancelAnimationFrame(DOT.raf);
+      DOT.raf = 0;
+      DOT.bubble.classList.add('hidden');
+    }
     refresh();
   }
+
+  buttons.forEach(button => button.addEventListener('click', () => {
+    mode = button.dataset.vm;
+    applyLayout(button);
+    saveLayout();
+  }));
+  togetherButton.addEventListener('click', () => {
+    together = !together;
+    applyLayout(togetherButton);
+    saveLayout();
+  });
+  wide.addEventListener('change', () => applyLayout());
+  applyLayout();
 }
 
 function dotResize() {

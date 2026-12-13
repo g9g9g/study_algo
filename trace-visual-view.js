@@ -1,8 +1,7 @@
 'use strict';
 
 globalThis.CodeVisualizer ??= {};
-// Collapsible "자료구조 보기" panel shared by the memory and dot views.
-// Analysis runs only while the panel is open, once per animation frame.
+// Analysis runs only while the structure view is visible, once per animation frame.
 CodeVisualizer.visual = (() => {
   const VM = CodeVisualizer.visualModel, L = CodeVisualizer.visualLayout;
   const SVG = 'http://www.w3.org/2000/svg';
@@ -10,7 +9,7 @@ CodeVisualizer.visual = (() => {
   const NULL_TEXT = { py: 'None', java: 'null', c: 'NULL' };
   const MODE_LABEL = { list: '인접 리스트', map: '인접 리스트 (키 → 이웃)', matrix: '인접 행렬', linked: '연결 리스트 행 (직접 선택)' };
   const tabs = [];
-  const prefs = { tab: 'structure', open: false };
+  let selectedTab = 'structure';
   let root = null, parts = null, session = null;
 
   // ---------- tiny DOM helpers (text always via textContent) ----------
@@ -73,6 +72,16 @@ CodeVisualizer.visual = (() => {
     schedule();
   }
 
+  function setVisible(visible) {
+    if (!ensure() || visible === !root.classList.contains('hidden')) return;
+    root.classList.toggle('hidden', !visible);
+    if (visible) schedule();
+  }
+
+  function isVisible() {
+    return root && !root.classList.contains('hidden') && !root.closest('.tabpanel:not(.active)');
+  }
+
   function update(i) {
     if (!session) return;
     session.index = i;
@@ -87,7 +96,7 @@ CodeVisualizer.visual = (() => {
 
   /** Coalesces render requests into one per frame; a step-only request may take a tab's fast path. */
   function schedule(stepOnly = false) {
-    if (!session || !root?.open) return;
+    if (!session || !isVisible()) return;
     if (!stepOnly) session.full = true;
     if (session.raf) return;
     session.raf = requestAnimationFrame(() => {
@@ -105,17 +114,14 @@ CodeVisualizer.visual = (() => {
     if (typeof document === 'undefined') return false;
     root = document.getElementById('py-vpanel');
     if (!root) return false;
-    root.open = prefs.open;
     parts = {
       tablist: root.querySelector('.vp-tabs'),
+      content: root.querySelector('.vp-content'),
       tools: root.querySelector('.vp-tools'),
       stage: root.querySelector('.vp-stage'),
       info: root.querySelector('.vp-info')
     };
-    root.addEventListener('toggle', () => {
-      prefs.open = root.open;
-      if (root.open) { session ? schedule() : renderIdle(); }
-    });
+    window.addEventListener('resize', () => schedule(true));
     root.addEventListener('keydown', onKey);
     buildTabs();
     renderIdle();
@@ -124,22 +130,29 @@ CodeVisualizer.visual = (() => {
 
   function buildTabs() {
     parts.tablist.replaceChildren(...tabs.map(tab => {
-      const button = el('button', { type: 'button', role: 'tab', 'data-vtab': tab.id,
-        'aria-selected': String(tab.id === prefs.tab), tabindex: tab.id === prefs.tab ? '0' : '-1',
-        class: 'vp-tab' + (tab.id === prefs.tab ? ' on' : '') }, tab.label);
+      const button = el('button', { type: 'button', role: 'tab', id: 'py-vtab-' + tab.id,
+        'data-vtab': tab.id, 'aria-controls': 'py-vpanel-content', class: 'vp-tab' }, tab.label);
       button.addEventListener('click', () => selectTab(tab.id));
       return button;
     }));
+    syncTabs();
+  }
+
+  function syncTabs() {
+    for (const button of parts.tablist.children) {
+      const selected = button.dataset.vtab === selectedTab;
+      button.classList.toggle('on', selected);
+      button.setAttribute('aria-selected', String(selected));
+      button.tabIndex = selected ? 0 : -1;
+    }
+    parts.content.setAttribute('aria-labelledby', 'py-vtab-' + selectedTab);
   }
 
   function selectTab(id, focus = false) {
-    if (!tabs.some(tab => tab.id === id)) return;
-    prefs.tab = id;
-    buildTabs();
-    if (focus) parts.tablist.querySelector('[data-vtab="' + id + '"]')?.focus();
-    if (!session) renderIdle();
-    else if (session.raf) session.full = true;
-    else render();
+    selectedTab = id;
+    syncTabs();
+    if (focus) document.getElementById('py-vtab-' + id)?.focus();
+    schedule();
   }
 
   // Keys used inside the panel never reach the global playback handler.
@@ -169,8 +182,8 @@ CodeVisualizer.visual = (() => {
   }
 
   function render(full = true) {
-    if (!session || !root.open) return;
-    const tab = tabs.find(item => item.id === prefs.tab) ?? tabs[0];
+    if (!session || !isVisible()) return;
+    const tab = tabs.find(item => item.id === selectedTab) ?? tabs[0];
     const fastKey = 'fast:' + tab.id;
     // A tab may return { update(i) } to move only its cursor while scrubbing; false = redraw.
     if (!full && session.state.get(fastKey)?.(session.index)) return;
@@ -536,6 +549,6 @@ CodeVisualizer.visual = (() => {
   if (typeof document !== 'undefined' && document.getElementById('py-vpanel')) ensure();
 
   const helpers = { el, svg, note, picker, svgRoot, detailTable, clip };
-  return { attach, update, detach, registerTab, helpers, graphMarkLabels,
+  return { attach, update, detach, setVisible, registerTab, helpers, graphMarkLabels,
     render: () => session && render(), requestRender: () => schedule(false) };
 })();

@@ -253,7 +253,11 @@ CodeVisualizer.memory = (() => {
     const inner = root.querySelector('.viz-inner');
     if (!inner) return;
     const svg = inner.querySelector('svg.arrows');
+    if (!root.clientWidth) return;
+    const vertical = getComputedStyle(inner).flexDirection === 'column';
     const base = inner.getBoundingClientRect();
+    svg.setAttribute('width', 0);
+    svg.setAttribute('height', 0);
     svg.setAttribute('width', inner.scrollWidth);
     svg.setAttribute('height', inner.scrollHeight);
     const targets = new Map();
@@ -274,9 +278,11 @@ CodeVisualizer.memory = (() => {
       const a = dot.getBoundingClientRect(), b = target.rect;
       const x1 = a.left + a.width / 2 - base.left, y1 = a.top + a.height / 2 - base.top;
       const x2 = b.left - base.left - 3, y2 = b.top + Math.min(16, b.height / 2) - base.top;
-      const bend = Math.max(45, Math.abs(x2 - x1) / 2);
-      paths += '<path d="M' + x1 + ',' + y1 + ' C' + (x1 + bend) + ',' + y1 + ' ' +
-        (x2 - bend) + ',' + y2 + ' ' + x2 + ',' + y2 + '" marker-end="url(#trace-arrow)"/>';
+      const bend = Math.max(24, Math.abs(x2 - x1) / 2);
+      const controlX = vertical ? Math.max(2, Math.min(x1, x2) - 18) : x2 - bend;
+      const startX = vertical ? controlX : x1 + Math.max(45, bend);
+      paths += '<path d="M' + x1 + ',' + y1 + ' C' + startX + ',' + y1 + ' ' +
+        controlX + ',' + y2 + ' ' + x2 + ',' + y2 + '" marker-end="url(#trace-arrow)"/>';
     }
     svg.innerHTML = '<defs><marker id="trace-arrow" refX="9" refY="5" markerWidth="7" markerHeight="7" ' +
       'viewBox="0 0 10 10" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#6366f1"/></marker></defs>' + paths;

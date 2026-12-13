@@ -315,12 +315,11 @@ CodeVisualizer.createEditor = ({ onRun, onEdit, onLanguageChange }) => {
     try { localStorage.setItem('cv-lang', lang); } catch (e) {}
     saved[language] = { code: $('#py-code').value, stdin: $('#py-stdin').value };
     language = lang;
-    onEdit();
+    onEdit({ clearOutput: true });
     pyFillExamples();
     const s = saved[lang] || { code: LANG[lang].examples[0].code, stdin: LANG[lang].examples[0].stdin };
     pyEditor.set(s.code);
     $('#py-stdin').value = s.stdin;
-    $('#py-out').textContent = '';
     pySnipHint(null);
     progUpdateLabel();
     rangeSync();   // 기록 범위는 언어별로 따로

@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>코드 시각화 도구</title>
 <script>try { if (localStorage.getItem('cv-theme') === 'dark') document.documentElement.classList.add('dark'); } catch (e) {}</script>
-<link rel="stylesheet" href="style.css?v=35">
+<link rel="stylesheet" href="style.css?v=37">
 </head>
 <body>
 <header class="topbar">
@@ -74,9 +74,12 @@
         <div class="panel player hidden" id="py-player" role="region" tabindex="0" aria-label="실행 재생" aria-describedby="py-player-help">
           <div class="ctrls">
             <button data-act="first" title="처음으로">⏮</button>
-            <button data-act="prev" title="이전 단계 (←)">◀ 이전</button>
-            <button data-act="play" class="primary" id="py-play">▶ 재생</button>
-            <button data-act="next" title="다음 단계 (→)">다음 ▶</button>
+            <div class="playback-dock">
+              <button data-act="prev" title="이전 단계 (←)">◀ 이전</button>
+              <button data-act="play" class="primary" id="py-play">▶ 재생</button>
+              <button data-act="next" title="다음 단계 (→)">다음 ▶</button>
+              <output class="stepno" id="py-stepno" for="py-slider" aria-live="off"></output>
+            </div>
             <button data-act="last" title="끝으로">⏭</button>
             <select id="py-speed" title="재생 속도">
               <option value="1500">느리게</option>
@@ -90,7 +93,6 @@
               <input type="range" id="py-slider" aria-label="실행 단계" min="0" max="0" value="0">
               <div class="gap-track" id="py-gap-track" aria-hidden="true"></div>
             </div>
-            <output class="stepno" id="py-stepno" for="py-slider" aria-live="off"></output>
             <form id="py-step-form">
               <input id="py-step-target" type="number" min="1" step="1" required aria-label="이동할 단계 번호">
               <button type="submit">이동</button>
@@ -103,30 +105,50 @@
         </div>
       </div>
       <div class="col-right">
-        <div class="panel grow">
-          <div class="panel-title"><span id="py-viz-title">메모리 상태</span> <span class="muted" id="py-viz-sub">왼쪽: 프레임(호출별 변수 공간) · 오른쪽: 객체</span>
-            <span class="vizmode"><button data-vm="mem" class="on" aria-pressed="true" aria-controls="py-viz">🧠 메모리</button><button data-vm="dot" aria-pressed="false" aria-controls="py-dot py-dot-summary">🎮 도트 무대</button></span></div>
-          <div class="dotstage hidden" id="py-dot" aria-hidden="true"><canvas></canvas><div class="dot-bubble hidden"></div></div>
-          <div class="view-key hidden" id="py-dot-summary"></div>
-          <div class="viz" id="py-viz">
-            <div class="placeholder">
-              <div class="big">🧩</div>
-              코드를 작성하고 <b>▶ 시각화 실행</b>을 누르면<br>한 줄씩 변수와 자료구조가 어떻게 바뀌는지 보여드려요.
-              <div class="muted small">Python은 처음 실행할 때 엔진을 내려받느라 10초 정도 걸려요 · C는 브라우저에서 바로.</div>
+        <div class="panel grow trace-workspace">
+          <div class="panel-title workspace-toolbar">
+            <div class="vizmode" role="group" aria-label="시각화 보기">
+              <button type="button" data-vm="mem" class="on" aria-pressed="true" aria-controls="py-memory">메모리</button>
+              <button type="button" data-vm="dot" aria-pressed="false" aria-controls="py-dot-view">도트 무대</button>
+              <button type="button" data-vm="structure" aria-pressed="false" aria-controls="py-vpanel">자료구조</button>
             </div>
+            <button type="button" id="py-view-together" class="hidden" aria-pressed="false" aria-controls="py-memory py-vpanel">메모리와 함께 보기</button>
+          </div>
+          <div class="workspace-views">
+            <section id="py-memory" class="workspace-view" aria-label="메모리 상태">
+              <div class="view-key">프레임(호출별 변수 공간) · 객체</div>
+              <div class="viz" id="py-viz" tabindex="0" role="region" aria-label="메모리 그림">
+                <div class="placeholder">
+                  <div class="big">🧩</div>
+                  코드를 작성하고 <b>▶ 시각화 실행</b>을 누르면<br>한 줄씩 변수와 자료구조가 어떻게 바뀌는지 보여드려요.
+                  <div class="muted small">Python은 처음 실행할 때 엔진을 내려받느라 10초 정도 걸려요 · C는 브라우저에서 바로.</div>
+                </div>
+              </div>
+            </section>
+            <section id="py-dot-view" class="workspace-view hidden" aria-label="도트 무대">
+              <div class="view-key">캐릭터 = 인덱스 위치 · 오른쪽 탑 = 호출 스택 · 노란 칸 = 값 변경</div>
+              <div class="dotstage" id="py-dot" aria-hidden="true"><canvas></canvas><div class="dot-bubble hidden"></div></div>
+              <div class="view-key" id="py-dot-summary"></div>
+            </section>
+            <section class="workspace-view vpanel hidden" id="py-vpanel" aria-label="자료구조">
+              <div class="vp-tabs" role="tablist" aria-label="자료구조 보기 종류"></div>
+              <div class="vp-content" id="py-vpanel-content" role="tabpanel">
+                <div class="vp-tools"></div>
+                <div class="vp-stage" tabindex="0" role="region" aria-label="자료구조 그림"></div>
+                <div class="vp-info"></div>
+              </div>
+            </section>
           </div>
         </div>
-        <details class="panel vpanel" id="py-vpanel">
-          <summary class="panel-title">🔎 자료구조 보기 <span class="muted">트리 · 연결 리스트 · 그래프 · 호출 트리 · 값 변화 — 펼치면 지금 단계를 분석해요</span></summary>
-          <div class="vp-tabs" role="tablist" aria-label="자료구조 보기 종류"></div>
-          <div class="vp-tools"></div>
-          <div class="vp-stage"></div>
-          <div class="vp-info"></div>
-        </details>
-        <div class="panel console">
-          <div class="panel-title">출력 (print)</div>
-          <pre id="py-out"></pre>
-        </div>
+        <section class="panel console" aria-labelledby="py-out-title">
+          <div class="panel-title console-toolbar">
+            <span id="py-out-title">출력 (stdout)</span>
+            <span id="py-out-status" role="status"></span>
+            <button type="button" id="py-out-toggle" aria-expanded="false" aria-controls="py-out-body">펼치기</button>
+          </div>
+          <pre id="py-out-preview">아직 출력이 없어요.</pre>
+          <pre id="py-out-body" class="hidden" tabindex="0" aria-label="전체 출력"></pre>
+        </section>
       </div>
     </div>
   </section>
@@ -213,16 +235,16 @@
 <script src="runner.js?v=31"></script>
 <script src="trace-model.js?v=27"></script>
 <script src="trace-adapters.js?v=29"></script>
-<script src="trace-memory-view.js?v=29"></script>
+<script src="trace-memory-view.js?v=30"></script>
 <script src="trace-visual-model.js?v=28"></script>
 <script src="trace-visual-layout.js?v=27"></script>
 <script src="trace-history-model.js?v=28"></script>
-<script src="trace-visual-view.js?v=30"></script>
+<script src="trace-visual-view.js?v=31"></script>
 <script src="trace-history-view.js?v=30"></script>
-<script src="trace-player.js?v=31"></script>
-<script src="trace-editor.js?v=31"></script>
+<script src="trace-player.js?v=32"></script>
+<script src="trace-editor.js?v=32"></script>
 <script src="trace-runner-ui.js?v=31"></script>
-<script src="dotview.js?v=29"></script>
+<script src="dotview.js?v=30"></script>
 <script src="py.js?v=29"></script>
 <script src="sqlviz.js?v=33"></script>
 <script src="share.js?v=3"></script>

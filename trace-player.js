@@ -140,6 +140,25 @@ CodeVisualizer.player = (() => {
     return index === trace.steps.length - 1 ? trace.stdout : trace.stdout.slice(0, trace.steps[index].stdoutEnd);
   }
 
+  function outputState(trace, index, previousIndex = -1) {
+    const step = trace.steps[index];
+    const text = output(trace, index);
+    const error = step.event === 'error' || step.event === 'exception'
+      ? step.message || '실행 중 오류가 발생했어요.'
+      : index === trace.steps.length - 1 ? trace.error?.message ?? '' : '';
+    const hasNewOutput = index > previousIndex &&
+      text.length > (previousIndex < 0 ? 0 : output(trace, previousIndex).length);
+    return { text, error, hasNewOutput };
+  }
+
+  function outputPreview(text, error) {
+    if (error) return error.split(/\r?\n/, 1)[0];
+    const end = text.endsWith('\n') ? text.length - 1 : text.length;
+    const lastBreak = end > 0 ? text.lastIndexOf('\n', end - 1) : -1;
+    const earlierBreak = lastBreak > 0 ? text.lastIndexOf('\n', lastBreak - 1) : -1;
+    return text.slice(earlierBreak + 1, end).replace(/\r\n/g, '\n').replace(/\r$/, '');
+  }
+
   /** "12" → "12번 줄", "solve" → "solve()" */
   function placeName(target) {
     return /^\d+$/.test(String(target)) ? target + '번 줄' : target + '()';
@@ -177,13 +196,35 @@ CodeVisualizer.player = (() => {
     return true;
   }
 
-  return { describe, output, stepLabel, rangeNote, placeName, gapBefore, stageIndex, nextLineIndex, changedBindings, createdBindings, shortcutTarget };
+  return { describe, output, outputState, outputPreview, stepLabel, rangeNote, placeName, gapBefore, stageIndex, nextLineIndex, changedBindings, createdBindings, shortcutTarget };
 })();
 
 CodeVisualizer.createPlayer = dot => {
   let trace = null, steps = [], codeLines = [], idx = 0, timer = null, viewing = false, errorLine = null;
 
+  let outputIndex = -1, unreadOutput = false;
+
+  function paintOutput({ text = '', error = '', hasNewOutput = false } = {}) {
+    const body = $('#py-out-body');
+    const preview = $('#py-out-preview');
+    const status = $('#py-out-status');
+    const content = (text && error ? text.replace(/\n?$/, '\n\n') : text) +
+      (error ? '⚠ 오류 · ' + error : '');
+    if (body.textContent !== content) {
+      const follow = body.scrollHeight - body.scrollTop - body.clientHeight < 2;
+      body.textContent = content;
+      if (follow || error) body.scrollTop = body.scrollHeight;
+    }
+    preview.textContent = CodeVisualizer.player.outputPreview(text, error) || (text ? '빈 줄 출력' : '아직 출력이 없어요.');
+    if (hasNewOutput && body.classList.contains('hidden')) unreadOutput = true;
+    const label = error ? '⚠ 오류' : unreadOutput ? '새 출력' : '';
+    if (status.textContent !== label) status.textContent = label;
+    body.closest('.console').classList.toggle('has-error', Boolean(error));
+  }
+
   function show(result, code, highlighted) {
+    outputIndex = -1;
+    unreadOutput = false;
     codeLines = code.split('\n');
     if (!pyPresentTrace(result)) { CodeVisualizer.visual?.detach(); return; }
     // 재생 모드로 전환
@@ -229,7 +270,7 @@ CodeVisualizer.createPlayer = dot => {
       setStatus(where + (syntax ? '문법(컴파일) 오류' : '실행 실패'), 'bad',
         esc(error.message).replace(/\n/g, '<br>') + source);
       $('#py-fix-code').classList.toggle('hidden', !syntax);
-      if (syntax) $('#py-out').textContent = '';
+      paintOutput({ error: error.message || '실행 실패' });
       return false;
     }
     if (!result.steps.length) {
@@ -312,7 +353,10 @@ CodeVisualizer.createPlayer = dot => {
     if (curEl) {
       curEl.classList.add(cls);
       curEl.setAttribute('aria-current', 'location');
-      curEl.scrollIntoView({ block: 'nearest' });
+      const codeview = $('#py-codeview');
+      const view = codeview.getBoundingClientRect(), row = curEl.getBoundingClientRect();
+      if (row.top < view.top) codeview.scrollTop += row.top - view.top;
+      else if (row.bottom > view.bottom) codeview.scrollTop += row.bottom - view.bottom;
     }
 
     $('#py-slider').value = i;
@@ -332,15 +376,21 @@ CodeVisualizer.createPlayer = dot => {
       button.setAttribute('aria-disabled', String(atBoundary));
     }
     $('#py-stepdesc').innerHTML = CodeVisualizer.player.describe(st, prev, codeLines, trace.language);
-    const outEl = $('#py-out');
-    outEl.textContent = CodeVisualizer.player.output(trace, i);
-    outEl.scrollTop = outEl.scrollHeight;
-    if (dot.isActive()) {
-      dot.render(trace, codeLines.join('\n'), i, jump);
-    } else {
-      CodeVisualizer.memory.render($('#py-viz'), st, CodeVisualizer.player.gapBefore(st, prev) ? null : prev, trace.language);
-    }
+    if (i < outputIndex) unreadOutput = false;
+    paintOutput(CodeVisualizer.player.outputState(trace, i, outputIndex));
+    outputIndex = i;
+    renderView(jump);
     CodeVisualizer.visual?.update(i);
+  }
+
+  function renderView(jump) {
+    if (dot.isActive()) {
+      dot.render(trace, codeLines.join('\n'), idx, jump);
+    } else if (!$('#py-memory').classList.contains('hidden')) {
+      const step = steps[idx], previous = steps[idx - 1];
+      CodeVisualizer.memory.render($('#py-viz'), step,
+        CodeVisualizer.player.gapBefore(step, previous) ? null : previous, trace.language);
+    }
   }
 
   function handleKey(e) {
@@ -352,7 +402,11 @@ CodeVisualizer.createPlayer = dot => {
         (action === 'prev' && idx === 0))) pyAct(action);
   }
 
-  function pyShowEditor() {
+  function pyShowEditor({ clearOutput = false } = {}) {
+    if (clearOutput) {
+      unreadOutput = false;
+      paintOutput();
+    }
     pyStop();
     viewing = false;
     CodeVisualizer.visual?.detach();
@@ -370,6 +424,20 @@ CodeVisualizer.createPlayer = dot => {
     // 입력칸 밖이면 페이지 어디서든 ← → Home End Space 로 재생을 조작한다 (예전 전역 단축키 유지)
     document.addEventListener('keydown', handleKey);
     $('#py-edit').addEventListener('click', pyShowEditor);
+    $('#py-out-toggle').addEventListener('click', event => {
+      const button = event.currentTarget;
+      const open = button.getAttribute('aria-expanded') !== 'true';
+      button.setAttribute('aria-expanded', String(open));
+      button.textContent = open ? '접기' : '펼치기';
+      $('#py-out-preview').classList.toggle('hidden', open);
+      const body = $('#py-out-body');
+      body.classList.toggle('hidden', !open);
+      if (open) {
+        unreadOutput = false;
+        if (!body.closest('.console').classList.contains('has-error')) $('#py-out-status').textContent = '';
+        body.scrollTop = body.scrollHeight;
+      }
+    });
     $('#py-fix-code').addEventListener('click', () => {
       pyShowEditor();
       const editor = $('#py-code');
@@ -408,13 +476,14 @@ CodeVisualizer.createPlayer = dot => {
       if (target !== null) moveTo(target);
     });
     document.addEventListener('cv-record-from', markRecordLine);
-    window.addEventListener('resize', () => {
-      if (viewing && currentTab === 'py' && !dot.isActive()) CodeVisualizer.memory.drawArrows($('#py-viz'));
-    });
+    const viz = $('#py-viz');
+    new ResizeObserver(() => {
+      if (viz.clientWidth) CodeVisualizer.memory.drawArrows(viz);
+    }).observe(viz);
   }
 
   function refresh() {
-    if (viewing && steps.length) pyGo(idx, true);
+    if (viewing && steps.length) renderView(true);
     else if (dot.isActive()) dot.idle();
   }
 
