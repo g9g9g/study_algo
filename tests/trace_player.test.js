@@ -1,0 +1,117 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const test = require('node:test');
+const vm = require('node:vm');
+
+const context = vm.createContext({ esc: value => String(value).replaceAll('<', '&lt;') });
+for (const file of ['trace-model.js', 'trace-adapters.js', 'trace-player.js', 'dotview.js']) {
+  const source = fs.readFileSync(path.join(__dirname, '..', file), 'utf8');
+  vm.runInContext(source, context, { filename: file });
+}
+const { player, normalizeTrace } = context.CodeVisualizer;
+const dotNorm = vm.runInContext('dotNorm', context);
+
+test('player shows normalized stdout prefixes and all output at the final step', () => {
+  const trace = { stdout: '😀\nlate', steps: [{ stdoutEnd: 2 }, { stdoutEnd: 3 }] };
+  assert.equal(player.output(trace, 0), '😀');
+  assert.equal(player.output(trace, 1), '😀\nlate');
+});
+
+test('description reports call growth from call frames and escapes errors', () => {
+  const previous = { frames: [] };
+  const call = { name: 'f', kind: 'call', vars: [] };
+  const step = { line: 1, frames: [call], event: 'line' };
+  assert.match(player.describe(step, previous, ['x < y'], 'py'), /f.*호출.*&lt;/);
+  assert.match(player.describe({ ...step, event: 'error', message: '<bad>' }, null, [], 'py'), /&lt;bad>/);
+});
+
+test('dot projects a C array alias and a Java matrix from the same model', () => {
+  const cell = v => ({ t: 'p', k: 'int', v: String(v) });
+  const raw = { line: 1, event: 'line', out: 0, heap: [], frames: [{
+    fid: 1, name: 'main', vars: [
+      { name: 'a', addr: 100, val: { t: 'arr', len: 2, items: [
+        { addr: 100, val: cell(1) }, { addr: 104, val: cell(2) }
+      ] } },
+      { name: 'p', addr: 200, val: { t: 'ptr', addr: 100, hex: '0x64' } }
+    ]
+  }] };
+  const c = dotNorm(normalizeTrace('c', { steps: [raw] }).steps[0]);
+  assert.equal(c.vars.get('a').key, c.vars.get('p').key);
+  assert.deepEqual(Array.from(c.vars.get('p').items, item => item.n), [1, 2]);
+
+  const ref = id => ({ t: 'r', id });
+  const list = items => ({ k: 'list', len: items.length, items });
+  const java = dotNorm(normalizeTrace('java', { steps: [{ ...raw,
+    frames: [{ name: 'Main.main', fid: '1:main', vars: [['m', ref(1)]] }],
+    heap: [[1, list([ref(2)])], [2, list([cell(7), cell(8)])]]
+  }] }).steps[0]);
+  assert.equal(java.vars.get('m').t, 'arr2');
+  assert.equal(java.vars.get('m').rows[0][1].n, 8);
+});
+
+test('runner UI falls back to main-thread C when the worker cannot start', async () => {
+  const button = { classList: { toggle() {} } };
+  const fixture = vm.createContext({ TextEncoder, TextDecoder, setTimeout, setInterval, clearInterval,
+    $: () => button, setStatus() {} });
+  for (const file of ['trace-model.js', 'cinterp.js', 'python-tracer.js', 'trace-runner-ui.js']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), fixture, { filename: file });
+  }
+  vm.runInContext(`
+    const CvRunner = { supported: () => true };
+    const RUNNERS = { c: { run: async () => ({ fallback: true }) } };
+  `, fixture);
+  const result = await fixture.CodeVisualizer.createRunner().run('c',
+    '#include <stdio.h>\nint main() { puts("fallback"); return 0; }', '');
+  assert.equal(result.ok, true);
+  assert.equal(result.out, 'fallback\n');
+});
+
+test('classic worker source still runs C without main-thread bindings', async () => {
+  const windowContext = vm.createContext({ TextEncoder, TextDecoder });
+  for (const file of ['cinterp.js', 'python-tracer.js', 'runner.js']) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), windowContext, { filename: file });
+  }
+  const messages = [];
+  const workerContext = vm.createContext({ TextEncoder, TextDecoder, self: {},
+    postMessage: message => messages.push(message) });
+  vm.runInContext(vm.runInContext('cvWorkerSource()', windowContext), workerContext);
+  await workerContext.self.onmessage({ data: { type: 'run', id: 7, lang: 'c', maxSteps: 100,
+    code: '#include <stdio.h>\nint main() { puts("worker"); return 0; }', stdin: '' } });
+  assert.deepEqual(messages.map(message => message.type), ['hello', 'started', 'result']);
+  assert.equal(messages[2].res.out, 'worker\n');
+});
+
+test('runner UI can stop and restart a worker execution', async () => {
+  const view = { innerHTML: '', classList: { toggle() {} } };
+  let finish;
+  const worker = {
+    get busy() { return !!finish; },
+    run: () => new Promise(resolve => { finish = resolve; }),
+    stop() {
+      const resolve = finish;
+      finish = null;
+      resolve({ stopped: true });
+      return true;
+    }
+  };
+  const fixture = vm.createContext({ CodeVisualizer: { python: { maxSteps: 1000 } },
+    CvRunner: { supported: () => true }, RUNNERS: { c: worker }, clearInterval,
+    $: () => view, setStatus() {} });
+  const file = 'trace-runner-ui.js';
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '..', file), 'utf8'), fixture, { filename: file });
+  const runner = fixture.CodeVisualizer.createRunner();
+  const first = runner.run('c', 'int main() { while (1) {} }', '');
+  assert.equal(runner.canStop(), true);
+  runner.stop();
+  assert.equal(await first, null);
+  assert.match(view.innerHTML, /실행을 중지했어요/);
+  const next = runner.run('c', 'int main() { return 0; }', '');
+  assert.equal(runner.canStop(), true);
+  finish({ res: { ok: true } });
+  finish = null;
+  assert.equal((await next).ok, true);
+  assert.equal(runner.canStop(), false);
+});

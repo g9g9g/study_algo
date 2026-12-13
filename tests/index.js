@@ -2,3 +2,7 @@
 
 // Node 22 resolves an explicit directory argument through its index.js.
 require('./c_interp.test.js');
+require('./c_interp_accuracy.test.js');
+require('./trace_adapters.test.js');
+require('./trace_player.test.js');
+require('./trace_memory.test.js');

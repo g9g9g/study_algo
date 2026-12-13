@@ -67,7 +67,7 @@ function cvWorkerMain(PY_TRACER_SRC, PYODIDE_URL) {
 
 function cvWorkerSource() {
   return `'use strict';\nconst CInterp = (${cinterpFactory.toString()})();\n` +
-    `(${cvWorkerMain.toString()})(${JSON.stringify(typeof PY_TRACER === 'string' ? PY_TRACER : '')}, ${JSON.stringify(PYODIDE_INDEX)});\n`;
+    `(${cvWorkerMain.toString()})(${JSON.stringify(CodeVisualizer.python.source)}, ${JSON.stringify(PYODIDE_INDEX)});\n`;
 }
 
 /* ---------- 메인 스레드 쪽: 워커 하나를 관리 ---------- */

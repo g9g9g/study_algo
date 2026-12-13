@@ -84,79 +84,55 @@ function dotStrip(s) {
   if (s.length >= 2 && ((s[0] === '"' && s.at(-1) === '"') || (s[0] === "'" && s.at(-1) === "'"))) return s.slice(1, -1);
   return s;
 }
-function dotPrim(p) {
-  if (!p) return { t: 'other' };
-  const k = p.k;
-  if (k === 'func' || k === 'garbage') return { t: 'other', s: k === 'garbage' ? '?' : '' };
-  if (k === 'str' || k === 'char') return { t: 'str', s: dotStrip(p.v), n: k === 'char' ? p.n : null };
-  if (k === 'NoneType') return { t: 'str', s: String(p.v) };
-  if (k === 'bool') return { t: 'num', n: p.v === 'True' || p.v === 'true' ? 1 : 0, s: String(p.v) };
-  const n = Number(String(p.v).replace(/[Lf]$/, ''));
-  return isFinite(n) ? { t: 'num', n, s: String(p.v).replace(/[Lf]$/, '') } : { t: 'str', s: String(p.v) };
-}
-const dotCell = v => (v.t === 'num' ? { s: v.s, n: v.n } : { s: v.s ?? '·', n: null });
-
-function dotNorm(st, lang) {
-  const vars = new Map();
-  const callFrames = st.frames.filter(f => f.name !== '전역' && f.name !== 'static');
-  const frames = callFrames.map(f => f.name);
-  // 블록 탑에 같이 적을 첫 번째 숫자 변수 (재귀에서 n=4, n=3 … 이 보이도록)
-  const finfo = callFrames.map(f => {
-    for (const v of f.vars) {
-      const name = Array.isArray(v) ? v[0] : v.name, val = Array.isArray(v) ? v[1] : v.val;
-      if (val && val.t === 'p' && (val.k === 'int' || val.k === 'float' || val.k === 'char')) return `${name}=${dotStrip(String(val.v).replace(/[Lf]$/, ''))}`;
-    }
-    return '';
-  });
-  const globals = st.frames.filter(f => f.name === '전역' || f.name === 'static');
-  const cur = st.frames.length ? st.frames[st.frames.length - 1] : null;
-  const scope = [...globals];
-  if (cur && !globals.includes(cur)) scope.push(cur);
-
-  if (lang === 'c') {
-    const arrByAddr = new Map();
-    const conv = val => {
-      if (!val) return { t: 'other' };
-      if (val.t === 'p') return dotPrim(val);
-      if (val.t === 'arr') {
-        if (val.items.length && val.items[0].val.t === 'arr') {
-          return { t: 'arr2', key: 'a' + val.addr, rows: val.items.map(r => r.val.items.map(c => dotCell(conv(c.val)))), nrows: val.len, ncols: val.items[0].val.len };
-        }
-        return { t: 'arr1', key: 'a' + val.addr, items: val.items.map(c => dotCell(conv(c.val))), len: val.len };
-      }
-      if (val.t === 'ptr') return { t: 'ptr', addr: val.addr };
-      return { t: 'other' };
-    };
-    st.frames.forEach(f => f.vars.forEach(v => { if (v.val.t === 'arr') arrByAddr.set(v.val.addr, conv(v.val)); }));
-    (st.heap || []).forEach(b => { if (b.val && b.val.t === 'arr') arrByAddr.set(b.val.addr, conv(b.val)); });
-    for (const f of scope) for (const v of f.vars) {
-      let x = conv(v.val);
-      if (x.t === 'ptr') x = arrByAddr.get(x.addr) || { t: 'other' };
-      vars.set(v.name, x);
-    }
-  } else {
-    const heap = new Map(st.heap || []);
-    const isSeq = o => o && (o.k === 'list' || o.k === 'tuple');
-    const conv = v => {
-      if (!v) return { t: 'other' };
-      if (v.t === 'p') return dotPrim(v);
-      const o = heap.get(v.id);
-      if (!isSeq(o)) return { t: 'other' };
-      if (o.items.length && o.items.every(x => x.t === 'r' && isSeq(heap.get(x.id)))) {
-        const rows = o.items.map(x => heap.get(x.id).items.map(c => dotCell(conv(c))));
-        const ncols = Math.max(...o.items.map(x => heap.get(x.id).len));
-        return { t: 'arr2', key: 'r' + v.id, rows, nrows: o.len, ncols };
-      }
-      return { t: 'arr1', key: 'r' + v.id, items: o.items.map(c => (c.t === 'r' ? { s: '[]', n: null } : dotCell(dotPrim(c)))), len: o.len };
-    };
-    for (const f of scope) for (const [n, v] of f.vars) vars.set(n, conv(v));
+function dotPrim(value) {
+  if (value.kind === 'func' || value.kind === 'garbage') {
+    return { t: 'other', s: value.kind === 'garbage' ? '?' : '' };
   }
-  return { vars, frames, finfo, line: st.line, event: st.event, out: st.out, ret: st.ret, msg: st.msg };
+  if (value.kind === 'str' || value.kind === 'char') {
+    return { t: 'str', s: dotStrip(value.text), n: value.kind === 'char' ? value.number : null };
+  }
+  return value.number === undefined ? { t: 'str', s: value.text }
+    : { t: 'num', n: value.number, s: value.text.replace(/[Lf]$/, '') };
+}
+const dotCell = v => ({ s: v.s ?? '·', n: v.t === 'num' ? v.n : null });
+
+function dotNorm(step) {
+  const { model } = CodeVisualizer;
+  const lookup = model.index(step);
+  const vars = new Map();
+  const calls = model.calls(step);
+  const finfo = calls.map(frame => {
+    const first = frame.vars.find(({ value }) => value.tag === 'scalar' &&
+      ['int', 'float', 'char'].includes(value.kind));
+    return first ? first.name + '=' + dotStrip(first.value.text.replace(/[Lf]$/, '')) : '';
+  });
+  const isSequence = value => value.tag === 'sequence' && value.kind !== 'set';
+  const cell = value => value.tag === 'scalar' ? dotCell(dotPrim(value))
+    : { s: value.tag === 'reference' ? '[]' : '·', n: null };
+  const convert = binding => {
+    const { value } = binding;
+    if (value.tag === 'scalar') return dotPrim(value);
+    const seq = model.dereference(value, lookup, isSequence);
+    if (!seq) return { t: 'other' };
+    const address = value.tag === 'pointer' ? value.address : binding.address;
+    const key = value.targetId ?? 'address:' + address;
+    const rows = seq.items.map(item => model.dereference(item.value, lookup, isSequence));
+    if (rows.length && rows.every(Boolean)) {
+      return { t: 'arr2', key, rows: rows.map(row => row.items.map(item => cell(item.value))),
+        nrows: seq.length, ncols: Math.max(...rows.map(row => row.length)) };
+    }
+    return { t: 'arr1', key, items: seq.items.map(item => cell(item.value)), len: seq.length };
+  };
+  const scope = step.frames.filter(frame => frame.kind !== 'call');
+  if (calls.length) scope.push(calls.at(-1));
+  for (const frame of scope) for (const binding of frame.vars) vars.set(binding.name, convert(binding));
+  return { vars, frames: calls.map(frame => frame.name), finfo, line: step.line,
+    event: step.event, returnText: model.summarize(step.returnValue, lookup) };
 }
 
 /* ---------------- 무엇을 무대에 올릴지 한 번 정하기 ---------------- */
 function dotPlanFor(steps, code, lang) {
-  const norms = steps.map(s => dotNorm(s, lang));
+  const norms = steps.map(dotNorm);
   const cands = new Map();
   norms.forEach(nm => nm.vars.forEach((v, name) => {
     if (v.t !== 'arr1' && v.t !== 'arr2') return;
@@ -183,7 +159,7 @@ function dotPlanFor(steps, code, lang) {
     const re = new RegExp(`\\b(?:${names})\\s*\\[\\s*([A-Za-z_]\\w*)[^\\[\\]]*\\]\\s*\\[\\s*([A-Za-z_]\\w*)`, 'g');
     for (const m of code.matchAll(re)) count.set(m[1] + ',' + m[2], (count.get(m[1] + ',' + m[2]) || 0) + 1);
     let pairs = [...count.entries()].sort((a, b) => b[1] - a[1]).map(e => e[0].split(','));
-    if (!pairs.length) pairs = CELL_PAIRS.map(p => [...p]);
+    if (!pairs.length) pairs = CodeVisualizer.model.cellPairs.map(p => [...p]);
     const used = new Set();
     for (const p of pairs) {
       if (plan.pairs.length >= 2) break;
@@ -220,16 +196,16 @@ function dotFocusVal(nm, plan) {
 const dotInt = (nm, name) => { const v = nm.vars.get(name); return v && v.t === 'num' && Number.isInteger(v.n) ? v.n : null; };
 
 /* ---------------- 무대 준비 / 진입점 ---------------- */
-function dotInit() {
+function dotInit(refresh) {
   const box = $('#py-dot');
   DOT.canvas = box.querySelector('canvas');
   DOT.ctx = DOT.canvas.getContext('2d');
   DOT.bubble = box.querySelector('.dot-bubble');
   window.addEventListener('resize', () => { if (DOT.on) { dotResize(); } });
-  $$('.vizmode button').forEach(b => b.addEventListener('click', () => dotSetMode(b.dataset.vm)));
+  $$('.vizmode button').forEach(b => b.addEventListener('click', () => dotSetMode(b.dataset.vm, refresh)));
 }
 
-function dotSetMode(mode) {
+function dotSetMode(mode, refresh) {
   DOT.on = mode === 'dot';
   $$('.vizmode button').forEach(b => b.classList.toggle('on', b.dataset.vm === mode));
   $('#py-viz').classList.toggle('hidden', DOT.on);
@@ -240,13 +216,12 @@ function dotSetMode(mode) {
     : '왼쪽: 변수(함수 호출마다 프레임) · 오른쪽: 리스트·딕셔너리 같은 객체 · 노란색 = 방금 바뀐 값';
   if (DOT.on) {
     dotResize();
-    if (PY.viewing && PY.steps.length) dotRender(PY.idx, true);
-    else dotIdle();
+    refresh();
     dotLoop();
   } else {
     cancelAnimationFrame(DOT.raf); DOT.raf = 0;
     DOT.bubble.classList.add('hidden');
-    if (PY.viewing && PY.steps.length) pyGo(PY.idx);
+    refresh();
   }
 }
 
@@ -268,11 +243,11 @@ function dotIdle() {
 }
 
 /** pyGo 에서 단계가 바뀔 때마다 호출 */
-function dotRender(i, jump = false) {
+function dotRender(trace, code, i, jump = false) {
   if (!DOT.on) return;
-  if (DOT.planFor !== PY.steps) {
-    DOT.plan = dotPlanFor(PY.steps, PY.codeLines.join('\n'), PY.runLang);
-    DOT.planFor = PY.steps;
+  if (DOT.planFor !== trace) {
+    DOT.plan = dotPlanFor(trace.steps, code, trace.language);
+    DOT.planFor = trace;
     DOT.view = null;
   }
   const plan = DOT.plan;
@@ -357,10 +332,10 @@ function dotRender(i, jump = false) {
 
   // 말풍선: 이번 단계에 새로 출력된 글
   v.say = null;
-  const curSt = PY.steps[i], prevSt = i > 0 ? PY.steps[i - 1] : null;
-  if (curSt.event === 'error') v.say = { text: '💥 ' + (curSt.msg || '오류!'), err: true };
-  else if (prevSt && curSt.out > prevSt.out) {
-    const txt = PY.out.slice(prevSt.out, curSt.out).replace(/\s+$/, '');
+  const curSt = trace.steps[i], prevSt = trace.steps[i - 1];
+  if (curSt.event === 'error') v.say = { text: '💥 ' + (curSt.message || '오류!'), err: true };
+  else if (prevSt && curSt.stdoutEnd > prevSt.stdoutEnd) {
+    const txt = trace.stdout.slice(prevSt.stdoutEnd, curSt.stdoutEnd).replace(/\s+$/, '');
     if (txt) v.say = { text: txt.length > 60 ? txt.slice(0, 59) + '…' : txt };
   }
   v.stackGrow = prev && nm.frames.length > prev.frames.length;
@@ -432,7 +407,7 @@ function dotDraw(now) {
   ctx.fillStyle = '#151729'; ctx.fillRect(0, 0, W, 11);
   let hx = dotText(ctx, `LINE ${nm.line}`, 3, 3, DC.hl);
   if (nm.event === 'return') {
-    const rv = nm.ret ? (nm.ret.t === 'p' ? dotStrip(nm.ret.v) : nm.ret.hex || '') : '';
+    const rv = dotStrip(nm.returnText);
     hx = dotText(ctx, `  RETURN ${dotFit(rv, 10)}`, hx, 3, '#86efac');
   } else if (nm.event === 'error') hx = dotText(ctx, '  ERROR!', hx, 3, DC.red);
   else if (v.focus && v.focus.t === 'arr2') {
@@ -440,7 +415,7 @@ function dotDraw(now) {
     const fname = [...DOT.plan.focus.names][0];
     if (m) hx = dotText(ctx, `  ${fname}[${m.label.split(',')[0]}][${m.label.split(',')[1]}] = ${fname}[${m.ty}][${m.tx}]`, hx, 3, '#93c5fd');
   }
-  dotText(ctx, `STEP ${v.i + 1}/${PY.steps.length}`, W - 3 - dotTextW(`STEP ${v.i + 1}/${PY.steps.length}`), 3, DC.dim);
+  dotText(ctx, `STEP ${v.i + 1}/${DOT.plan.norms.length}`, W - 3 - dotTextW(`STEP ${v.i + 1}/${DOT.plan.norms.length}`), 3, DC.dim);
 
   let anchor = null;
   if (v.focus && v.focus.t === 'arr2') anchor = dotDraw2D(ctx, v, stage, now, p);
@@ -687,4 +662,4 @@ function dotDrawChips(ctx, v, r) {
   }
 }
 
-dotInit();
+CodeVisualizer.dot = { init: dotInit, render: dotRender, idle: dotIdle, isActive: () => DOT.on };
