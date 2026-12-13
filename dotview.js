@@ -194,10 +194,25 @@ function dotFocusVal(nm, plan) {
 const dotInt = (nm, name) => { const v = nm.vars.get(name); return v && v.t === 'num' && Number.isInteger(v.n) ? v.n : null; };
 
 /* ---------------- 무대 준비 / 진입점 ---------------- */
+/* 저해상도 캔버스를 그대로 확대하므로, 소수점 좌표(가운데 정렬·애니메이션 보간)에 그리면
+ * 안티앨리어싱된 반쪽 픽셀이 확대되어 글자·스프라이트가 흐리게 뭉개진다.
+ * 도트 무대는 fillRect 만 쓰므로, 모든 사각형을 정수 픽셀 경계에 맞춰 그린다. */
+function dotSnapPixels(ctx) {
+  if (!ctx || ctx.__cvSnapped) return ctx;
+  const raw = ctx.fillRect.bind(ctx);
+  ctx.fillRect = (x, y, w, h) => {
+    const x0 = Math.round(x), y0 = Math.round(y);
+    const w0 = Math.round(x + w) - x0, h0 = Math.round(y + h) - y0;
+    if (w0 && h0) raw(x0, y0, w0, h0);
+  };
+  ctx.__cvSnapped = true;
+  return ctx;
+}
+
 function dotInit(refresh) {
   const box = $('#py-dot');
   DOT.canvas = box.querySelector('canvas');
-  DOT.ctx = DOT.canvas.getContext('2d');
+  DOT.ctx = dotSnapPixels(DOT.canvas.getContext('2d'));
   dotReadPalette();
   window.addEventListener('cv-themechange', () => {
     dotReadPalette();
@@ -205,6 +220,7 @@ function dotInit(refresh) {
   });
   DOT.bubble = box.querySelector('.dot-bubble');
   new ResizeObserver(() => { if (DOT.on && box.clientWidth) dotResize(); }).observe(box);
+  dotWatchDpr();
   const wide = matchMedia('(min-width: 1440px)');
   const togetherButton = $('#py-view-together');
   const buttons = $$('.vizmode button');
@@ -272,10 +288,24 @@ function dotInit(refresh) {
   applyLayout();
 }
 
+/* 캔버스 1픽셀 = 화면(기기) 픽셀 정수 개가 되도록 CSS 배율을 고른다.
+ * Windows 125%·150% 배율에서 CSS 3px 은 기기 3.75·4.5px 이라 굵기가 다른 열이 섞였다. */
+function dotScaleFor(cssWidth, dpr) {
+  const base = cssWidth >= 900 ? 4 : 3;
+  const device = Math.max(1, Math.round(base * dpr));
+  return device / dpr;
+}
+
+function dotWatchDpr() {
+  if (typeof window === 'undefined' || !window.matchMedia) return;
+  const mq = window.matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`);
+  mq.addEventListener?.('change', () => { if (DOT.on) dotResize(); dotWatchDpr(); }, { once: true });
+}
+
 function dotResize() {
   const box = $('#py-dot');
   const w = Math.max(240, box.clientWidth), h = Math.max(180, box.clientHeight);
-  DOT.S = w >= 900 ? 4 : 3;
+  DOT.S = dotScaleFor(w, (typeof window !== 'undefined' && window.devicePixelRatio) || 1);
   DOT.W = Math.floor(w / DOT.S);
   DOT.H = Math.floor(h / DOT.S);
   DOT.canvas.width = DOT.W; DOT.canvas.height = DOT.H;

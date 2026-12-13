@@ -143,3 +143,28 @@ test('runner UI can stop and restart a worker execution', async () => {
   assert.equal((await next).ok, true);
   assert.equal(runner.canStop(), false);
 });
+
+test('dot stage snaps every fillRect to whole pixels so text and sprites stay crisp', () => {
+  const snap = vm.runInContext('dotSnapPixels', context);
+  const calls = [];
+  const ctx = snap({ fillRect: (...args) => calls.push(args) });
+  ctx.fillRect(950.5, 62, 1, 1);      // centered "STACK" glyph pixel at a half coordinate
+  ctx.fillRect(10.4, 20.6, 2.2, 3.5); // interpolated sprite/bar position
+  ctx.fillRect(5.2, 5, 0.2, 1);       // sub-pixel sliver collapses to nothing
+  assert.deepEqual(calls, [[951, 62, 1, 1], [10, 21, 3, 3]]);
+  assert.equal(snap(ctx), ctx, 'wrapping twice keeps one snapping layer');
+});
+
+test('dot stage scale maps one canvas pixel to a whole number of device pixels', () => {
+  const scaleFor = vm.runInContext('dotScaleFor', context);
+  for (const dpr of [1, 1.25, 1.5, 1.75, 2, 2.5]) {
+    for (const width of [400, 899, 900, 1500]) {
+      const device = scaleFor(width, dpr) * dpr;
+      assert.ok(Math.abs(device - Math.round(device)) < 1e-9, `dpr ${dpr}, width ${width}: ${device}`);
+    }
+  }
+  assert.equal(scaleFor(800, 1), 3);
+  assert.equal(scaleFor(1200, 1), 4);
+  assert.equal(scaleFor(800, 1.25), 3.2);  // 4 device px instead of 3.75
+  assert.equal(scaleFor(800, 1.5) * 1.5, 5); // 4.5 device px rounds to 5
+});
