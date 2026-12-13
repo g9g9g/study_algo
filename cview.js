@@ -67,6 +67,44 @@ int main() {
     return 0;
 }
 ` },
+  { name: '재귀 — 피보나치 (호출 트리)', stdin: '', code:
+`#include <stdio.h>
+
+int fib(int n) {
+    if (n < 2) return n;
+    return fib(n - 1) + fib(n - 2);
+}
+
+int main() {
+    printf("%d\\n", fib(4));
+    return 0;
+}
+` },
+  { name: 'DFS — 재귀 그래프 탐색', stdin: '', code:
+`#include <stdio.h>
+
+int adj[5][5] = {
+    {0, 1, 1, 0, 0},
+    {1, 0, 0, 1, 1},
+    {1, 0, 0, 0, 1},
+    {0, 1, 0, 0, 0},
+    {0, 1, 1, 0, 0}
+};
+int visited[5];
+
+void dfs(int u) {
+    visited[u] = 1;
+    printf("%d ", u);
+    for (int v = 0; v < 5; v++) {
+        if (adj[u][v] && !visited[v]) dfs(v);
+    }
+}
+
+int main() {
+    dfs(0);
+    return 0;
+}
+` },
   { name: 'static 변수 (정처기 단골)', stdin: '', code:
 `#include <stdio.h>
 

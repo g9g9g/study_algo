@@ -536,7 +536,9 @@ CodeVisualizer.visualModel = (() => {
       if (!kind) continue;
       const flags = kind === 'visited' && sequence.kind !== 'set' &&
         sequence.items.every(item => item.value.tag === 'scalar' && item.value.kind === 'bool');
+      const live = kind === 'queued' ? queueWindow(sequence, entry.frame) : null;
       sequence.items.forEach((item, i) => {
+        if (live && !live.has(i)) return;
         if (flags || (numeric && kind === 'visited' && sequence.items.length === graph.vertices.length &&
             sequence.items.every(cell => cell.value.number === 0 || cell.value.number === 1) && sequence.kind !== 'set' && sequence.kind !== 'deque')) {
           if (item.value.number) mark('int:' + i, kind);
@@ -546,6 +548,32 @@ CodeVisualizer.visualModel = (() => {
       });
     }
     return marks;
+  }
+
+  /**
+   * Array queues managed by index variables in the same frame (C `queue[rear++] = v`,
+   * `cur = queue[front++]`): only [front, rear) is live; with front/rear starting at -1
+   * (`queue[++rear]`) the live part is (front, rear]. A circular queue wraps around.
+   * Returns null when there are no such index variables (the whole container is the queue).
+   */
+  function queueWindow(sequence, frame) {
+    if (sequence.kind !== 'array' && sequence.kind !== 'list') return null;
+    const ints = new Map();
+    for (const { name, value } of frame.vars) {
+      if (value.tag === 'scalar' && value.kind === 'int' && Number.isSafeInteger(value.number)) ints.set(name, value.number);
+    }
+    const front = ints.get('front') ?? ints.get('head') ?? ints.get('qf') ?? ints.get('f');
+    const rear = ints.get('rear') ?? ints.get('tail') ?? ints.get('back') ?? ints.get('qr') ?? ints.get('r');
+    if (front === undefined || rear === undefined) return null;
+    const length = sequence.length ?? sequence.items.length;
+    const [from, to] = front < 0 || rear < 0 ? [front + 1, rear + 1] : [front, rear];
+    const live = new Set();
+    if (from <= to) for (let i = Math.max(0, from); i < Math.min(to, length); i++) live.add(i);
+    else {
+      for (let i = Math.max(0, from); i < length; i++) live.add(i);
+      for (let i = 0; i < Math.min(to, length); i++) live.add(i);
+    }
+    return live;
   }
 
   // ---------- small LRU shared by a session ----------

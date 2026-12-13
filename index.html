@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>코드 시각화 도구</title>
 <script>try { if (localStorage.getItem('cv-theme') === 'dark') document.documentElement.classList.add('dark'); } catch (e) {}</script>
-<link rel="stylesheet" href="style.css?v=27">
+<link rel="stylesheet" href="style.css?v=28">
 </head>
 <body>
 <header class="topbar">
@@ -80,7 +80,7 @@
           </div>
         </div>
         <details class="panel vpanel" id="py-vpanel">
-          <summary class="panel-title">🔎 자료구조 보기 <span class="muted">트리 · 연결 리스트 · 그래프 — 펼치면 지금 단계를 분석해요</span></summary>
+          <summary class="panel-title">🔎 자료구조 보기 <span class="muted">트리 · 연결 리스트 · 그래프 · 호출 트리 · 값 변화 — 펼치면 지금 단계를 분석해요</span></summary>
           <div class="vp-tabs" role="tablist" aria-label="자료구조 보기 종류"></div>
           <div class="vp-tools"></div>
           <div class="vp-stage"></div>
@@ -164,9 +164,11 @@
 <script src="trace-model.js?v=27"></script>
 <script src="trace-adapters.js?v=27"></script>
 <script src="trace-memory-view.js?v=27"></script>
-<script src="trace-visual-model.js?v=27"></script>
+<script src="trace-visual-model.js?v=28"></script>
 <script src="trace-visual-layout.js?v=27"></script>
-<script src="trace-visual-view.js?v=27"></script>
+<script src="trace-history-model.js?v=28"></script>
+<script src="trace-visual-view.js?v=28"></script>
+<script src="trace-history-view.js?v=28"></script>
 <script src="trace-player.js?v=28"></script>
 <script src="trace-editor.js?v=27"></script>
 <script src="trace-runner-ui.js?v=27"></script>

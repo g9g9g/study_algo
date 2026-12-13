@@ -201,6 +201,29 @@ print(binary_search(nums, 11))
 result = fact(4)
 print(result)
 ` },
+  { name: '재귀 — 피보나치 (호출 트리)', stdin: '', code:
+`def fib(n):
+    if n < 2:
+        return n
+    return fib(n - 1) + fib(n - 2)
+
+print(fib(4))
+` },
+  { name: 'DFS — 재귀 그래프 탐색', stdin: '', code:
+`graph = [[1, 2], [0, 3, 4], [0, 4], [1], [1, 2]]
+visited = [False] * 5
+order = []
+
+def dfs(u):
+    visited[u] = True
+    order.append(u)
+    for v in graph[u]:
+        if not visited[v]:
+            dfs(v)
+
+dfs(0)
+print(order)
+` },
   { name: 'BFS — 그래프 탐색 (deque)', stdin: '', code:
 `from collections import deque
 

@@ -46,6 +46,36 @@ const JAVA_EXAMPLES = [
     }
 }
 ` },
+  { name: '재귀 — 피보나치 (호출 트리)', stdin: '', code:
+`public class Main {
+    static int fib(int n) {
+        if (n < 2) return n;
+        return fib(n - 1) + fib(n - 2);
+    }
+
+    public static void main(String[] args) {
+        System.out.println(fib(4));
+    }
+}
+` },
+  { name: 'DFS — 재귀 그래프 탐색', stdin: '', code:
+`public class Main {
+    static int[][] graph = {{1, 2}, {0, 3, 4}, {0, 4}, {1}, {1, 2}};
+    static boolean[] visited = new boolean[5];
+
+    static void dfs(int u) {
+        visited[u] = true;
+        System.out.print(u + " ");
+        for (int v : graph[u]) {
+            if (!visited[v]) dfs(v);
+        }
+    }
+
+    public static void main(String[] args) {
+        dfs(0);
+    }
+}
+` },
   { name: '클래스와 객체 (생성자, this)', stdin: '', code:
 `class Account {
     String owner;

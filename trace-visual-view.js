@@ -43,7 +43,9 @@ CodeVisualizer.visual = (() => {
   // ---------- session: one per successful run ----------
   function createSession(trace, goTo) {
     return {
-      trace, goTo, index: 0, raf: 0, disposed: false,
+      trace, goTo, index: 0, raf: 0, full: true, disposed: false,
+      // Per-run state other tabs keep (call history, pinned series, fast step updaters).
+      state: new Map(), disposers: [],
       cache: VM.createCache(8),
       layouts: L.createLayoutCache(24),
       selection: { structure: null, node: null, graph: null, vertex: null, undirected: false },
@@ -58,6 +60,8 @@ CodeVisualizer.visual = (() => {
         if (this.raf) cancelAnimationFrame(this.raf);
         this.raf = 0;
         this.cache.clear();
+        for (const dispose of this.disposers.splice(0)) dispose();
+        this.state.clear();
       }
     };
   }
@@ -72,7 +76,7 @@ CodeVisualizer.visual = (() => {
   function update(i) {
     if (!session) return;
     session.index = i;
-    schedule();
+    schedule(true);
   }
 
   function detach() {
@@ -81,12 +85,17 @@ CodeVisualizer.visual = (() => {
     if (parts) renderIdle();
   }
 
-  function schedule() {
-    if (!session || !root?.open || session.raf) return;
+  /** Coalesces render requests into one per frame; a step-only request may take a tab's fast path. */
+  function schedule(stepOnly = false) {
+    if (!session || !root?.open) return;
+    if (!stepOnly) session.full = true;
+    if (session.raf) return;
     session.raf = requestAnimationFrame(() => {
       if (!session || session.disposed) return;
       session.raf = 0;
-      render();
+      const full = session.full;
+      session.full = false;
+      render(full);
     });
   }
 
@@ -128,7 +137,9 @@ CodeVisualizer.visual = (() => {
     prefs.tab = id;
     buildTabs();
     if (focus) parts.tablist.querySelector('[data-vtab="' + id + '"]')?.focus();
-    session ? (session.raf || render()) : renderIdle();
+    if (!session) renderIdle();
+    else if (session.raf) session.full = true;
+    else render();
   }
 
   // Keys used inside the panel never reach the global playback handler.
@@ -154,17 +165,22 @@ CodeVisualizer.visual = (() => {
     parts.tools.replaceChildren();
     parts.info.replaceChildren();
     parts.stage.replaceChildren(el('div', { class: 'vp-empty' },
-      '코드를 실행하면 지금 단계의 트리 · 연결 리스트 · 그래프를 그림으로 보여드려요.'));
+      '코드를 실행하면 지금 단계의 트리 · 연결 리스트 · 그래프, 함수 호출 트리, 변수 값 변화를 그림으로 보여드려요.'));
   }
 
-  function render() {
+  function render(full = true) {
     if (!session || !root.open) return;
     const tab = tabs.find(item => item.id === prefs.tab) ?? tabs[0];
-    const d = session.derived(session.index);
+    const fastKey = 'fast:' + tab.id;
+    // A tab may return { update(i) } to move only its cursor while scrubbing; false = redraw.
+    if (!full && session.state.get(fastKey)?.(session.index)) return;
+    session.state.delete(fastKey);
+    const d = tab.lazy ? null : session.derived(session.index);
     parts.tools.replaceChildren();
     parts.info.replaceChildren();
     parts.stage.replaceChildren();
-    tab.render({ session, d, tools: parts.tools, stage: parts.stage, info: parts.info });
+    const result = tab.render({ session, d, tools: parts.tools, stage: parts.stage, info: parts.info });
+    if (typeof result?.update === 'function') session.state.set(fastKey, result.update);
   }
 
   function note(container, text, cls = 'vp-note') {
@@ -504,5 +520,7 @@ CodeVisualizer.visual = (() => {
 
   if (typeof document !== 'undefined' && document.getElementById('py-vpanel')) ensure();
 
-  return { attach, update, detach, registerTab, render: () => session && render() };
+  const helpers = { el, svg, note, picker, svgRoot, detailTable, clip };
+  return { attach, update, detach, registerTab, helpers,
+    render: () => session && render(), requestRender: () => schedule(false) };
 })();

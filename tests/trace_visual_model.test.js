@@ -369,3 +369,30 @@ test('structure traversal stops at the node limit and reports what it left out',
   const changes = V.structureChanges(V.buildStructure(step, candidate), structure);
   assert.equal(changes.size, 0);
 });
+
+test('array queues with front/rear indices only mark the live window', () => {
+  const cArray = values => ({ t: 'arr', len: values.length, et: 'int', items: values.map((v, i) => ({ addr: 400 + i * 4, val: int(v) })) });
+  const row = values => ({ t: 'arr', len: values.length, et: 'int', items: values.map(v => ({ val: int(v) })) });
+  const step = (front, rear, queue) => only('c', rawStep([{ fid: 1, name: 'main', vars: [
+    { name: 'adj', addr: 100, val: { t: 'arr', len: 4, items: [0, 1, 2, 3].map(() => ({ val: row([0, 1, 1, 1]) })) } },
+    { name: 'queue', addr: 400, val: cArray(queue) },
+    { name: 'front', addr: 500, val: int(front) },
+    { name: 'rear', addr: 504, val: int(rear) }
+  ] }]));
+  const queued = s => {
+    const graph = graphOf(s, 'matrix', 'adj');
+    return [...V.graphMarks(s, graph)].filter(([, mark]) => mark.queued).map(([id]) => id).sort();
+  };
+  // queue[rear++] = v / cur = queue[front++]: [front, rear)
+  assert.deepEqual(plain(queued(step(1, 3, [0, 1, 2, 3]))), ['int:1', 'int:2']);
+  // queue[++rear] with front = rear = -1 at the start: (front, rear]
+  assert.deepEqual(plain(queued(step(-1, 1, [0, 3, 2, 1]))), ['int:0', 'int:3']);
+  // circular: front > rear wraps around
+  assert.deepEqual(plain(queued(step(3, 1, [2, 0, 0, 1]))), ['int:1', 'int:2']);
+  // without index variables the whole container counts
+  const plainQueue = only('py', rawStep([{ fid: 1, name: '전역', vars: [['adj', ref(1)], ['q', ref(4)]] }], [
+    [1, list([ref(2), ref(3)])], [2, list([int(1)])], [3, list([int(0)])], [4, list([int(0), int(1)], 'list')]
+  ]));
+  const graph = graphOf(plainQueue, 'list', 'adj');
+  assert.equal([...V.graphMarks(plainQueue, graph).values()].filter(mark => mark.queued).length, 2);
+});
