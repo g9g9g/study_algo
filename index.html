@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>코드 시각화 도구</title>
 <script>try { if (localStorage.getItem('cv-theme') === 'dark') document.documentElement.classList.add('dark'); } catch (e) {}</script>
-<link rel="stylesheet" href="style.css?v=29">
+<link rel="stylesheet" href="style.css?v=30">
 </head>
 <body>
 <header class="topbar">
@@ -15,7 +15,7 @@
     <button class="tab" data-tab="sql">🗄️ SQL</button>
   </nav>
   <div class="status" id="status"></div>
-  <button class="themebtn sharebtn" id="share-btn" title="지금 탭의 코드·입력값을 링크로 복사해요">🔗 공유</button>
+  <button class="themebtn sharebtn" id="share-btn" title="알고리즘은 언어·코드·입력값, SQL은 쿼리·변경한 테이블 설정을 링크에 담아요">🔗 코드 링크 복사</button>
   <button class="themebtn" id="theme-btn" title="라이트 / 다크 테마 바꾸기">🌙 다크</button>
 </header>
 
@@ -26,27 +26,31 @@
       <div class="col-left">
         <div class="panel grow">
           <div class="toolbar">
-            <select id="code-lang" title="언어 선택"><option value="java" selected>☕ Java</option><option value="c">🅲 C</option><option value="py">🐍 Python</option></select>
-            <select id="py-example" title="예제 불러오기"></select>
-            <div class="spacer"></div>
-            <button id="py-edit" class="hidden">✎ 코드 수정</button>
-            <button id="py-run" class="primary">▶ 시각화 실행 <kbd>Ctrl+Enter</kbd></button>
-            <button id="py-stop" class="danger hidden" title="실행 멈추기">■ 중지 <kbd>Esc</kbd></button>
+            <div class="toolbar-selects">
+              <select id="code-lang" title="언어 선택"><option value="java" selected>☕ Java</option><option value="c">🅲 C</option><option value="py">🐍 Python</option></select>
+              <select id="py-example" title="예제 불러오기"></select>
+            </div>
+            <div class="toolbar-actions">
+              <button id="py-edit" class="hidden">✎ 코드 수정</button>
+              <button id="py-run" class="primary" title="코드 입력 중 Ctrl+Enter로 실행">▶ 시각화 실행 <kbd class="run-key" aria-hidden="true">Ctrl+Enter</kbd></button>
+              <button id="py-stop" class="danger hidden" title="실행 멈추기">■ 중지 <kbd>Esc</kbd></button>
+            </div>
+            <div class="run-help muted">코드 입력 중 Ctrl+Enter로 실행</div>
           </div>
           <details class="runopts" id="py-runopts">
             <summary title="긴 실행에서 필요한 구간만 기록해요"><span class="ro-title">⏩ 기록 범위</span> <span class="ro-sum" id="py-ro-sum">처음부터 모두 기록</span></summary>
             <div class="ro-body">
-              <label class="ro-field">기록 시작 <input id="py-ro-from" list="py-ro-fns" placeholder="줄 번호 · 함수 이름" spellcheck="false" autocomplete="off"></label>
+              <div class="ro-field"><label for="py-ro-from">기록 시작</label> <input id="py-ro-from" list="py-ro-fns" placeholder="줄 번호 · 함수 이름" spellcheck="false" autocomplete="off"></div>
               <datalist id="py-ro-fns"></datalist>
-              <label class="ro-field">기록 단계 수 <input id="py-ro-max" type="number" min="1" max="5000" step="1" inputmode="numeric"></label>
-              <label class="ro-field">샘플링 <input id="py-ro-every" type="number" min="1" max="10000" step="1" inputmode="numeric" placeholder="1"> 단계마다 1개</label>
+              <div class="ro-field"><label for="py-ro-max">기록 단계 수</label> <input id="py-ro-max" type="number" min="1" max="5000" step="1" inputmode="numeric"></div>
+              <div class="ro-field"><label for="py-ro-every">샘플링 간격</label> <input id="py-ro-every" type="number" min="1" max="10000" step="1" inputmode="numeric" placeholder="1" aria-describedby="py-ro-every-unit"> <span id="py-ro-every-unit">단계마다 1개</span></div>
               <button type="button" id="py-ro-reset" title="기록 범위 옵션 모두 지우기">초기화</button>
               <div class="ro-help muted">줄 번호 칸을 클릭해도 시작 줄을 정할 수 있어요(다시 누르면 해제) · 시작 전 구간은 화면 기록 없이 빠르게 실행해요</div>
             </div>
           </details>
           <div class="editor" id="py-editor-wrap">
             <div class="gutter" id="py-gutter"></div>
-            <textarea id="py-code" spellcheck="false" autocomplete="off"></textarea>
+            <textarea id="py-code" aria-label="알고리즘 코드" spellcheck="false" autocomplete="off"></textarea>
           </div>
           <div class="sniphint" id="py-sniphint"></div>
           <div class="codeview hidden" id="py-codeview"></div>
@@ -58,7 +62,7 @@
         </div>
         <div class="panel">
           <div class="panel-title" id="py-stdin-title">입력값 (stdin) <span class="muted">Python input() · C scanf · Java Scanner 로 읽혀요</span></div>
-          <textarea id="py-stdin" class="stdin" spellcheck="false" rows="3" placeholder="예) 5&#10;3 1 4 1 5"></textarea>
+          <textarea id="py-stdin" aria-label="실행 입력값" class="stdin" spellcheck="false" rows="3" placeholder="예) 5&#10;3 1 4 1 5"></textarea>
         </div>
         <div class="panel player hidden" id="py-player">
           <div class="ctrls">
@@ -74,7 +78,7 @@
               <option value="120">매우 빠르게</option>
             </select>
           </div>
-          <input type="range" id="py-slider" min="0" max="0" value="0">
+          <input type="range" id="py-slider" aria-label="실행 단계" min="0" max="0" value="0">
           <div class="stepinfo"><span class="stepno" id="py-stepno"></span><span id="py-stepdesc"></span></div>
         </div>
       </div>
@@ -115,22 +119,26 @@
             <summary class="panel-title">① 테이블 &amp; 데이터 <span class="muted">(CREATE / INSERT — 실행할 때마다 새로 만들어요)</span></summary>
             <div class="editor small-editor">
               <div class="gutter" id="sql-setup-gutter"></div>
-              <textarea id="sql-setup" spellcheck="false" autocomplete="off"></textarea>
+              <textarea id="sql-setup" aria-label="SQL 테이블 및 데이터 설정" spellcheck="false" autocomplete="off"></textarea>
             </div>
           </details>
         </div>
         <div class="panel grow">
           <div class="toolbar">
-            <span class="panel-title inline">② 쿼리</span>
-            <select id="sql-example" title="예제 불러오기"></select>
-            <div class="spacer"></div>
-            <button id="sql-run" class="primary">▶ 시각화 실행 <kbd>Ctrl+Enter</kbd></button>
+            <div class="toolbar-selects">
+              <span class="panel-title inline">② 쿼리</span>
+              <select id="sql-example" title="예제 불러오기"></select>
+            </div>
+            <div class="toolbar-actions">
+              <button id="sql-run" class="primary" title="쿼리 또는 테이블 설정 입력 중 Ctrl+Enter로 실행">▶ 시각화 실행 <kbd class="run-key" aria-hidden="true">Ctrl+Enter</kbd></button>
+            </div>
           </div>
           <div class="editor">
             <div class="gutter" id="sql-gutter"></div>
-            <textarea id="sql-code" spellcheck="false" autocomplete="off"></textarea>
+            <textarea id="sql-code" aria-label="SQL 쿼리" spellcheck="false" autocomplete="off"></textarea>
           </div>
           <div class="hint">
+            <div class="run-help">쿼리 또는 테이블 설정 입력 중 Ctrl+Enter로 실행</div>
             여러 문장을 쓰면 앞 문장들은 먼저 실행하고 <b>마지막 문장</b>을 시각화해요.<br>
             SQLite 엔진이라 오라클과 다른 점이 있어요: <code>NVL</code>·<code>NVL2</code>·<code>DECODE</code>·<code>DUAL</code>·<code>MINUS</code>는 지원하도록 맞춰뒀지만 <code>ROWNUM</code>, <code>(+)</code> 조인은 안 돼요. 정수끼리 나누면 소수점이 버려져요(7/2=3).
           </div>
@@ -188,7 +196,7 @@
 <script src="trace-runner-ui.js?v=29"></script>
 <script src="dotview.js?v=27"></script>
 <script src="py.js?v=27"></script>
-<script src="sqlviz.js?v=29"></script>
-<script src="share.js?v=2"></script>
+<script src="sqlviz.js?v=30"></script>
+<script src="share.js?v=3"></script>
 </body>
 </html>

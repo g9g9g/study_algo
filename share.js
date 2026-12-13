@@ -167,8 +167,14 @@
   }
 
   async function share() {
-    let token;
-    try { token = await encode(currentPayload()); } catch (e) {
+    let token, contents;
+    try {
+      const payload = currentPayload();
+      contents = payload.t === 'sql'
+        ? (payload.s === undefined ? 'SQL 쿼리를' : 'SQL 쿼리와 변경한 테이블 설정을')
+        : '프로그래밍 언어, 코드, 입력값을';
+      token = await encode(payload);
+    } catch (e) {
       toast('공유 링크를 만들지 못했어요: ' + esc(e.message || e), 'bad');
       return;
     }
@@ -184,9 +190,9 @@
     if (location.protocol === 'file:') notes.push('file:// 로 열려 있어서 이 PC에서만 열리는 링크예요. 다른 사람과 나누려면 실행.bat(로컬 서버)이나 웹 주소로 연 화면에서 공유하세요.');
     if (!token.startsWith('z.')) notes.push('이 브라우저는 압축을 못 해서 링크가 조금 길어요.');
     const tail = notes.length ? '<br><span class="muted">' + notes.map(esc).join('<br>') + '</span>' : '';
-    if (ok) toast('🔗 공유 링크를 복사했어요' + tail, verdict === 'warn' ? 'warn' : 'ok', notes.length ? 7000 : 3000);
+    if (ok) toast(`🔗 코드 링크를 복사했어요. 링크에 ${contents} 담았어요.` + tail, verdict === 'warn' ? 'warn' : 'ok', notes.length ? 7000 : 3000);
     else {
-      toast('클립보드에 복사하지 못했어요. 아래 창의 링크를 직접 복사해 주세요.' + tail, 'warn', 7000);
+      toast(`클립보드에 복사하지 못했어요. 아래 창에서 링크를 직접 복사해 주세요. 링크에 ${contents} 담았어요.` + tail, 'warn', 7000);
       try { root.prompt('공유 링크', url); } catch (e) { /* 무시 */ }
     }
   }

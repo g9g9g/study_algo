@@ -427,7 +427,7 @@ function buildSelectSteps(db, text) {
     const nullpad = r => groupsOfCols.some(([a, b]) => r.slice(a, b).every(v => v === null));
     const anyPad = groupsOfCols.length && R.rows.some(nullpad);
     steps.push({
-      label: 'JOIN', title: 'JOIN — 테이블 합치기', desc: desc + (anyPad ? '<div class="legend-inline"><span class="swatch" style="background:#f5f3ff"></span>보라색 행 = 짝이 없어서 NULL로 채워진 행</div>' : ''),
+      label: 'JOIN', title: 'JOIN — 테이블 합치기', desc: desc + (anyPad ? '<div class="legend-inline"><span class="swatch sql-null-swatch"></span>보라색 행 = 짝이 없어서 NULL로 채워진 행</div>' : ''),
       body: tableHtml(headers, R.rows, { rowClass: (i, r) => (groupsOfCols.length && nullpad(r) ? 'nullpad' : '') }), hl: hl(F),
     });
   }
