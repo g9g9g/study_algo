@@ -3,3 +3,19 @@ __pycache__/
 *.class
 # tools/fetch_vendor.py 로 받는 오프라인 엔진 파일 (저장소에 올리지 않음)
 vendor/
+
+# Java 컴파일 결과 (server.py 가 실행할 때 만듦)
+java/build/
+
+# 개인 설정 (이 PC 경로가 들어 있음)
+.claude/settings.local.json
+.claude/launch.json
+
+# 편집기 · OS · 기타
+.vscode/
+.idea/
+node_modules/
+*.log
+Thumbs.db
+desktop.ini
+.DS_Store
