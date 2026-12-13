@@ -57,7 +57,7 @@ CodeVisualizer.createPlayer = dot => {
 
   function show(result, code, highlighted) {
     codeLines = code.split('\n');
-    if (!pyPresentTrace(result)) return;
+    if (!pyPresentTrace(result)) { CodeVisualizer.visual?.detach(); return; }
     // 재생 모드로 전환
     viewing = true;
     $('#py-editor-wrap').classList.add('hidden');
@@ -71,6 +71,8 @@ CodeVisualizer.createPlayer = dot => {
       `<div class="cl" data-line="${i + 1}"><span class="ln">${i + 1}</span><span class="mk"></span><span class="src">${hlLines[i] || ' '}</span></div>`).join('');
     $$('#py-codeview .cl').forEach(el => el.addEventListener('click', () => pyJumpToLine(+el.dataset.line)));
     $('#py-slider').max = steps.length - 1;
+    // 자료구조 패널: 실행마다 새 세션, 패널에서 단계로 이동할 때도 같은 pyGo 경로를 쓴다
+    CodeVisualizer.visual?.attach(trace, { goTo: i => { pyStop(); pyGo(i); } });
     pyGo(0);
   }
 
@@ -160,6 +162,7 @@ CodeVisualizer.createPlayer = dot => {
     } else {
       CodeVisualizer.memory.render($('#py-viz'), st, prev, trace.language);
     }
+    CodeVisualizer.visual?.update(i);
   }
 
   function handleKey(e) {
@@ -174,6 +177,7 @@ CodeVisualizer.createPlayer = dot => {
   function pyShowEditor() {
     pyStop();
     viewing = false;
+    CodeVisualizer.visual?.detach();
     $('#py-editor-wrap').classList.remove('hidden');
     $('#py-sniphint').classList.remove('hidden');
     $('#py-codeview').classList.add('hidden');

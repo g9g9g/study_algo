@@ -6,3 +6,4 @@ require('./c_interp_accuracy.test.js');
 require('./trace_adapters.test.js');
 require('./trace_player.test.js');
 require('./trace_memory.test.js');
+require('./trace_visual_model.test.js');

@@ -110,6 +110,8 @@ public class Main {
             'static 변수 (모든 객체가 공유)': '2 1 3\n',
             'ArrayList / HashMap': None,
             '2차원 배열': '11\n',
+            '이진 탐색 트리 (재귀 삽입)': '4\n',
+            'BFS — 인접 리스트 그래프': '0 1 2 3 4 5 ',
             '입력 받기 (Scanner)': '합계: 14\n',
             '프로그래머스 스타일 — solution 메서드': None,
         }

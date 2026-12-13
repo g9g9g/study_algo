@@ -267,6 +267,27 @@ while cur:
     cur = cur.next
 print(total)
 ` },
+  { name: '이진 탐색 트리 (재귀 삽입)', stdin: '', code:
+`class Node:
+    def __init__(self, val):
+        self.val = val
+        self.left = None
+        self.right = None
+
+def insert(node, val):
+    if node is None:
+        return Node(val)
+    if val < node.val:
+        node.left = insert(node.left, val)
+    else:
+        node.right = insert(node.right, val)
+    return node
+
+root = None
+for x in [5, 3, 8, 1, 4, 9]:
+    root = insert(root, x)
+print(root.left.right.val)
+` },
   { name: '정처기 스타일 — 리스트 얕은 복사 함정', stdin: '', code:
 `a = [1, 2, 3]
 b = a

@@ -147,6 +147,58 @@ public class Main {
     }
 }
 ` },
+  { name: '이진 탐색 트리 (재귀 삽입)', stdin: '', code:
+`public class Main {
+    static class Node {
+        int val;
+        Node left, right;
+        Node(int val) { this.val = val; }
+    }
+
+    static Node insert(Node node, int val) {
+        if (node == null) return new Node(val);
+        if (val < node.val) node.left = insert(node.left, val);
+        else node.right = insert(node.right, val);
+        return node;
+    }
+
+    public static void main(String[] args) {
+        Node root = null;
+        int[] values = {5, 3, 8, 1, 4, 9};
+        for (int x : values) root = insert(root, x);
+        System.out.println(root.left.right.val);
+    }
+}
+` },
+  { name: 'BFS — 인접 리스트 그래프', stdin: '', code:
+`import java.util.*;
+
+public class Main {
+    public static void main(String[] args) {
+        List<List<Integer>> graph = new ArrayList<>();
+        for (int i = 0; i < 6; i++) graph.add(new ArrayList<>());
+        int[][] edges = {{0, 1}, {0, 2}, {1, 3}, {2, 3}, {2, 4}, {4, 5}};
+        for (int[] e : edges) {
+            graph.get(e[0]).add(e[1]);
+            graph.get(e[1]).add(e[0]);
+        }
+        boolean[] visited = new boolean[6];
+        Queue<Integer> q = new ArrayDeque<>();
+        q.add(0);
+        visited[0] = true;
+        while (!q.isEmpty()) {
+            int cur = q.poll();
+            System.out.print(cur + " ");
+            for (int next : graph.get(cur)) {
+                if (!visited[next]) {
+                    visited[next] = true;
+                    q.add(next);
+                }
+            }
+        }
+    }
+}
+` },
   { name: '입력 받기 (Scanner)', stdin: '5\n3 1 4 1 5', code:
 `import java.util.Scanner;
 

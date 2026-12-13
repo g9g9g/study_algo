@@ -37,6 +37,19 @@
 - 오른쪽 **STACK 탑**: 함수를 부를 때마다 블록이 쌓이고(재귀면 `FACT N=4`, `FACT N=3` …), 돌아오면 빠져요
 - `print` 하면 캐릭터가 말풍선으로 말해요 · 오류가 나면 화면이 빨개져요
 
+### 🔎 자료구조 보기 (메모리 그림 · 도트 무대 아래 접이식 패널)
+- 패널을 펼치면 **지금 단계**의 자료구조를 따로 그려요. 접어 두면 분석을 하지 않아서 재생이 느려지지 않아요
+- **🌳 트리 · 연결 리스트 탭**: `left`/`right`·`children` 필드가 있으면 트리(위→아래), `next`/`prev` 필드가 있으면 연결 리스트(가로, `prev`는 아래쪽 청록 화살표)로 그려요
+  - Python 객체 · Java 객체 · C 구조체(포인터·`malloc`)를 똑같이 다뤄요. `None`/`null`/`NULL`만 빈 링크로 보고, 숫자 `0`이나 인덱스 필드는 링크로 보지 않아요
+  - 변수 이름(`head`, `cur`, `tail` …)이 가리키는 노드 위에 표시 · 방금 바뀐 노드는 노란색 · 순환이나 공유된 노드로 가는 링크는 점선
+  - 링크가 하나도 없는 노드 하나짜리는 자동으로 고르지 않아요(위 선택 상자에서 직접 고를 수 있어요). 노드를 클릭하면 필드 값이 아래에 나와요
+- **🕸 그래프 탭**: 인접 리스트(`[[1, 2], [0], …]`, `{1: [2, 3], …}`, `Map<Integer, List<Integer>>`)와 인접 행렬(정사각 0/1 · 숫자 = 가중치)을 원형으로 그려요
+  - 정사각 0/1 배열은 행렬/리스트 두 해석 중 고를 수 있고, 간선이 대칭이면 **무방향으로 보기**를 켤 수 있어요
+  - `visited`/`seen` 은 초록(방문), `q`/`queue`/`stack` 안의 정점은 굵은 테두리, `node`·`cur`·`v` 같은 변수는 정점 위 글자로 표시
+  - 중복 간선은 `×2`, 자기 자신으로 가는 간선은 고리, 기록이 잘린 행은 점선 테두리(빈 칸을 0으로 채우지 않아요) · 정점을 클릭하면 이웃과 원본 행(`graph[2]`)을 보여줘요
+  - C의 `struct E *head[N]` 같은 "연결 리스트 행"은 선택 상자에서 직접 골랐을 때만 그래프로 읽어요
+- 탭 위에서 `←` `→`는 탭 전환이고, 패널 안의 `Space`/`Enter`는 재생을 건드리지 않아요
+
 ### Python
 - 브라우저 속 실제 Python(Pyodide)에서 실행해요
 
@@ -77,9 +90,16 @@
 - SQLite 기반: `NVL`, `NVL2`, `DECODE`, `DUAL`, `MINUS`는 오라클처럼 쓸 수 있게 맞췄고, `ROWNUM`과 `(+)` 조인은 안 돼요
 
 ## 파일 구성
-- `index.html` 화면 · `style.css` 스타일 · `common.js` 공통(에디터, 탭)
-- `py.js` 알고리즘 탭 제어 + Python 추적기(sys.settrace) + 객체 그림 (Java 그림도 같이 사용)
-- `cinterp.js` C 인터프리터 · `cview.js` C 메모리 그림 + C 예제
-- `runner.js` Python·C 실행용 Web Worker 관리 (중지 · 시간 초과 · Worker를 못 쓰면 메인 스레드로)
+- `index.html` 화면 · `style.css` 스타일 · `common.js` 공통(에디터, 탭, 테마)
+- `py.js` 알고리즘 탭 연결 (실행 → 정규화 → 재생) — 실제 일은 아래 `trace-*.js` 들이 나눠서 해요
+- `trace-editor.js` 언어 선택 · 예제 · 코드 에디터 · 프로그래머스 모드 입력
+- `trace-runner-ui.js` Python·C·Java 실행 (Worker · 중지 · 시간 초과 화면) · `runner.js` Web Worker 관리 (Worker를 못 쓰면 메인 스레드로)
+- `python-tracer.js` Python 추적기(sys.settrace) + Python 예제
+- `trace-adapters.js` 엔진별 결과(Python·C·Java)를 공통 Trace 형식으로 정규화 · `trace-model.js` 공통 Trace 조회(주소/ID 색인, 역참조, 요약)
+- `trace-player.js` 단계 재생(슬라이더·단축키·설명·출력) · `trace-memory-view.js` 메모리 그림(변수·객체·포인터 화살표)
+- `trace-visual-model.js` 트리·연결 리스트·그래프 감지와 모델 · `trace-visual-layout.js` 좌표 계산 · `trace-visual-view.js` 🔎 자료구조 보기 패널(탭)
+- `dotview.js` 🎮 도트 무대
+- `cinterp.js` C 인터프리터 · `cview.js` C 예제
 - `javaclient.js` Java 예제 + 서버 호출 · `java/JavaTracer.java`, `java/JTLauncher.java` JDI 추적기
 - `server.py` 로컬 서버 (정적 파일 + `/api/java`) · `sqlviz.js` SQL 단계별 시각화
+- `tests/` 테스트 — `node --test tests` (JS) · `python -m unittest discover tests` (Java 추적기 · 서버)

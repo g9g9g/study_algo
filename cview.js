@@ -156,6 +156,65 @@ int main() {
     return 0;
 }
 ` },
+  { name: '이진 탐색 트리 (malloc, 재귀)', stdin: '', code:
+`#include <stdio.h>
+#include <stdlib.h>
+
+typedef struct Node {
+    int val;
+    struct Node *left;
+    struct Node *right;
+} Node;
+
+Node *insert(Node *node, int val) {
+    if (node == NULL) {
+        Node *n = (Node *)malloc(sizeof(Node));
+        n->val = val;
+        n->left = NULL;
+        n->right = NULL;
+        return n;
+    }
+    if (val < node->val) node->left = insert(node->left, val);
+    else node->right = insert(node->right, val);
+    return node;
+}
+
+int main() {
+    int a[6] = {5, 3, 8, 1, 4, 9};
+    Node *root = NULL;
+    for (int i = 0; i < 6; i++) root = insert(root, a[i]);
+    printf("%d\\n", root->left->right->val);
+    return 0;
+}
+` },
+  { name: 'BFS — 인접 행렬 그래프', stdin: '', code:
+`#include <stdio.h>
+
+int main() {
+    int adj[5][5] = {
+        {0, 1, 1, 0, 0},
+        {1, 0, 0, 1, 0},
+        {1, 0, 0, 1, 1},
+        {0, 1, 1, 0, 0},
+        {0, 0, 1, 0, 0}
+    };
+    int visited[5] = {0};
+    int queue[5], front = 0, rear = 0;
+    queue[rear++] = 0;
+    visited[0] = 1;
+    while (front < rear) {
+        int cur = queue[front++];
+        printf("%d ", cur);
+        for (int v = 0; v < 5; v++) {
+            if (adj[cur][v] && !visited[v]) {
+                visited[v] = 1;
+                queue[rear++] = v;
+            }
+        }
+    }
+    return 0;
+}
+` },
   { name: 'switch 의 break 빠짐 (fall-through)', stdin: '', code:
 `#include <stdio.h>
 
