@@ -249,6 +249,68 @@ CodeVisualizer.memory = (() => {
       '<div class="viz-inner"><svg class="arrows"></svg>' + frames + heap + '</div></div>';
   }
 
+  const LANE_GAPS = [6, 5, 4, 3], LANE_OFFSET = 8, CORNER = 6;
+  const CELL = '.cell, table.matrix td';
+
+  /** Orthogonal polyline through `points` with rounded corners. */
+  function roundedPath(points) {
+    const pts = points.filter((p, i) => !i || p[0] !== points[i - 1][0] || p[1] !== points[i - 1][1]);
+    let d = 'M' + pts[0][0] + ',' + pts[0][1];
+    for (let i = 1; i < pts.length - 1; i++) {
+      const [px, py] = pts[i - 1], [x, y] = pts[i], [nx, ny] = pts[i + 1];
+      const r = Math.min(CORNER, Math.hypot(x - px, y - py) / 2, Math.hypot(nx - x, ny - y) / 2);
+      d += ' L' + (x - Math.sign(x - px) * r) + ',' + (y - Math.sign(y - py) * r) +
+        ' Q' + x + ',' + y + ' ' + (x + Math.sign(nx - x) * r) + ',' + (y + Math.sign(ny - y) * r);
+    }
+    const [ex, ey] = pts[pts.length - 1];
+    return d + ' L' + ex + ',' + ey;
+  }
+
+  /**
+   * Stacked (one-column) layout: every arrow leaves its dot to the right (or below its cell),
+   * runs along a lane in the right-hand gutter and enters the target from the right
+   * (or from above when the target is a cell in a row), so it never crosses a variable name.
+   * Lanes whose vertical spans overlap are spread apart; the gap narrows (6 → 3px) when the
+   * lanes would not otherwise fit inside `room`.
+   */
+  function gutterRoutes(edges, blocks, room) {
+    const routes = edges.map(({ a, b, dot, el }) => {
+      const x1 = a.left + a.width / 2, y1 = a.top + a.height / 2;
+      const end = el.matches(CELL)
+        ? [[b.left + b.width / 2, b.top - 4], [b.left + b.width / 2, b.top - 1]]
+        : [[b.right + 3, b.top + Math.min(16, b.height / 2)]];
+      const start = [[x1, y1]];
+      const sourceCell = dot.closest(CELL);
+      if (sourceCell) start.push([x1, rel(sourceCell).bottom + 3]);
+      else if (dot.nextElementSibling?.classList.contains('hex')) {
+        // C pointer: the address text follows the dot, so run along the row's border instead of through it.
+        const row = rel(dot.closest('tr, .srow') ?? dot.parentElement);
+        start.push([x1, end[0][1] < y1 ? row.top : row.bottom]);
+      }
+      const ys = start[start.length - 1][1], ye = end[0][1];
+      const lo = Math.min(ys, ye), hi = Math.max(ys, ye);
+      const edge = Math.max(x1, b.right, ...blocks.filter(r => r.bottom >= lo && r.top <= hi).map(r => r.right));
+      return { start, end, ys, ye, lo, hi, edge };
+    });
+    const order = [...routes].sort((p, q) => (p.hi - p.lo) - (q.hi - q.lo));
+    let widest = 0;
+    for (const gap of LANE_GAPS) {
+      const placed = [];
+      for (const route of order) {
+        route.x = route.edge + LANE_OFFSET;
+        while (placed.some(p => p.lo <= route.hi + 2 && route.lo <= p.hi + 2 && Math.abs(p.x - route.x) < gap)) {
+          route.x += gap;
+        }
+        placed.push(route);
+      }
+      widest = Math.max(...routes.map(r => r.x));
+      if (widest + 3 <= room) break;
+    }
+    return { widest, paths: routes.map(r => roundedPath([...r.start, [r.x, r.ys], [r.x, r.ye], ...r.end])) };
+  }
+
+  let rel = null;   // rect relative to the .viz-inner being drawn
+
   function drawArrows(root) {
     const inner = root.querySelector('.viz-inner');
     if (!inner) return;
@@ -260,29 +322,54 @@ CodeVisualizer.memory = (() => {
     svg.setAttribute('height', 0);
     svg.setAttribute('width', inner.scrollWidth);
     svg.setAttribute('height', inner.scrollHeight);
+    rel = element => {
+      const r = element.getBoundingClientRect();
+      return { left: r.left - base.left, right: r.right - base.left, top: r.top - base.top,
+        bottom: r.bottom - base.top, width: r.width, height: r.height };
+    };
     const targets = new Map();
     for (const element of inner.querySelectorAll('[data-target]')) {
       const rect = element.getBoundingClientRect();
       if (!rect.width || !rect.height) continue;
       const area = rect.width * rect.height;
       const key = element.dataset.target;
-      if (!targets.has(key) || area < targets.get(key).area) targets.set(key, { rect, area });
+      if (!targets.has(key) || area < targets.get(key).area) targets.set(key, { rect, area, element });
     }
     let paths = '';
+    const edges = [];
     for (const dot of inner.querySelectorAll('[data-edge]')) {
       const target = targets.get(dot.dataset.edge);
       const previousTitle = dot.title.replace(/ \(가리키는 곳이 화면에 없음\)$/, '');
       dot.classList.toggle('dangling', !target);
       dot.title = previousTitle + (target ? '' : ' (가리키는 곳이 화면에 없음)');
       if (!target) continue;
+      if (vertical) {
+        edges.push({ dot, a: rel(dot), b: rel(target.element), el: target.element });
+        continue;
+      }
+      // Side-by-side layout: the original S-curve from the dot to the target's left edge.
       const a = dot.getBoundingClientRect(), b = target.rect;
       const x1 = a.left + a.width / 2 - base.left, y1 = a.top + a.height / 2 - base.top;
       const x2 = b.left - base.left - 3, y2 = b.top + Math.min(16, b.height / 2) - base.top;
       const bend = Math.max(24, Math.abs(x2 - x1) / 2);
-      const controlX = vertical ? Math.max(2, Math.min(x1, x2) - 18) : x2 - bend;
-      const startX = vertical ? controlX : x1 + Math.max(45, bend);
-      paths += '<path d="M' + x1 + ',' + y1 + ' C' + startX + ',' + y1 + ' ' +
-        controlX + ',' + y2 + ' ' + x2 + ',' + y2 + '" marker-end="url(#trace-arrow)"/>';
+      paths += '<path d="M' + x1 + ',' + y1 + ' C' + (x1 + Math.max(45, bend)) + ',' + y1 + ' ' +
+        (x2 - bend) + ',' + y2 + ' ' + x2 + ',' + y2 + '" marker-end="url(#trace-arrow)"/>';
+    }
+    if (edges.length) {
+      const blocks = [...inner.querySelectorAll('.vcol > .frame, .vcol > .hobj')].map(rel);
+      // Column headings are full-width blocks: keep lanes clear of their text, not of the whole box.
+      for (const head of inner.querySelectorAll('.vcol > .colhead')) {
+        const range = document.createRange();
+        range.selectNodeContents(head);
+        const text = range.getBoundingClientRect();
+        if (text.width) blocks.push({ left: text.left - base.left, right: text.right - base.left,
+          top: text.top - base.top, bottom: text.bottom - base.top });
+      }
+      const room = +svg.getAttribute('width');
+      const { widest, paths: routed } = gutterRoutes(edges, blocks, room);
+      for (const d of routed) paths += '<path class="gutter" d="' + d + '" marker-end="url(#trace-arrow)"/>';
+      // Too many lanes even at the narrowest gap: widen the layer (the view then scrolls sideways).
+      if (widest + 3 > room) svg.setAttribute('width', Math.ceil(widest + 3));
     }
     svg.innerHTML = '<defs><marker id="trace-arrow" refX="9" refY="5" markerWidth="7" markerHeight="7" ' +
       'viewBox="0 0 10 10" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#6366f1"/></marker></defs>' + paths;

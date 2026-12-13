@@ -713,7 +713,7 @@ html.dark .console.has-error #py-out-status { color: #fca5a5; }
   body:has(#tab-py.active #py-player:not(.hidden)) .cv-toast {
     bottom: calc(70px + env(safe-area-inset-bottom, 0px));
   }
-  .viz-inner { flex-direction: column; gap: 20px; min-width: 0; padding: 12px 10px 24px 16px; }
+  .viz-inner { flex-direction: column; gap: 20px; min-width: 0; padding: 12px 44px 24px 12px; }
   .vcol, .frame { min-width: 0; max-width: 100%; }
   .hobj, table.vars { max-width: 100%; }
   .viz-inner .fname { flex-wrap: wrap; }
@@ -722,6 +722,6 @@ html.dark .console.has-error #py-out-status { color: #fca5a5; }
   .viz-inner table.vars td.vn { white-space: pre-wrap; overflow-wrap: break-word; }
   .viz-inner .inl { flex-wrap: wrap; }
 }
-.split .viz-inner { flex-direction: column; gap: 24px; min-width: 0; padding-left: 16px; }
+.split .viz-inner { flex-direction: column; gap: 24px; min-width: 0; padding-right: 48px; }
 .split .vcol, .split .frame { min-width: 0; max-width: 100%; }
 .split .hobj { max-width: 100%; }
